@@ -91,16 +91,18 @@ type ListElement[T any, K comparable] struct {
 	// keep shows the chosen rows in the accent without the focus too
 	// (KeepAccent).
 	keep     bool
-	styles   chosenStyles
 	rowStyle style.Attr
 	// selBg and selText color the rows chosen in place of the accent
 	// (SelectionColor, SelectionTextColor).
 	selBg, selText style.Color
 	activate       func(T)
 	// reorder moves rows dragged (Reorder); held is a press on a row
-	// chosen among several, which chooses it alone as it is released.
+	// chosen among several, which chooses it alone as it is released;
+	// tapped is a finger's press, which chooses as it lifts so swipes pan
+	// without running selection side effects first.
 	reorder func(rows []int, to int)
 	held    bool
+	tapped  bool
 	// out drags rows out of the list (DragRows), named by outLabel
 	// (DragLabel).
 	out      func(rows []int) any
@@ -396,8 +398,8 @@ func chosenRowMenu(e *engine, focused nodeID) (nodeID, Point) {
 func (l *ListElement[T, K]) setRowStyle(s style.Attr) {
 	t := &l.c.e.styles
 	dim, focus := selectionStyles(l.selBg, l.selText)
-	l.styles = chosenStyles{t.pin(t.styleID(s)), t.pin(t.styleID(s, dim)), t.pin(t.styleID(s, focus))}
-	l.v.rowStyle = l.styles[0]
+	l.v.chosen = chosenStyles{t.styleID(s), t.styleID(s, dim), t.styleID(s, focus)}
+	l.v.rowStyle = l.v.chosen[0]
 }
 
 // takesPresses reports whether the list's rows do something with a press:
@@ -418,14 +420,20 @@ func (l *ListElement[T, K]) mountRow(r *vrow[T, K]) {
 		e.n(id).flags |= flagClickable
 	}
 	if l.takesPresses() || l.editors != nil {
-		e.x(id).onPointer = func(ev PointerEvent) {
+		x := e.x(id)
+		x.fingerPans = true
+		x.onPointer = func(ev PointerEvent) {
 			// The items may have changed since the rows were placed: the row
 			// is its item's, wherever it went.
 			i, ok := l.v.current(r)
+			if ev.Kind == PointerPress && ev.Button == 0 {
+				l.held, l.tapped = false, false
+			}
 			if !ok && ev.Kind == PointerPress {
 				return
 			}
-			if l.drag != nil && l.reorder == nil && l.out == nil && l.ch.set != nil && (ev.Button == 0 || ev.Kind != PointerPress) {
+			finger := e.byFinger && x.fingerPans
+			if !finger && l.drag != nil && l.reorder == nil && l.out == nil && l.ch.set != nil && (ev.Button == 0 || ev.Kind != PointerPress) {
 				// Rows that drag to reorder take a drag from them: a drag
 				// chooses rows only in a list that does not reorder.
 				l.dragPointer(i, ev)
@@ -435,6 +443,13 @@ func (l *ListElement[T, K]) mountRow(r *vrow[T, K]) {
 			}
 			switch ev.Kind {
 			case PointerRelease:
+				if l.tapped {
+					l.tapped = false
+					if ok && (l.v.header == nil || !l.v.header(i)) {
+						l.choosePress(r, i, ev)
+					}
+					return
+				}
 				if l.held {
 					l.held = false
 					if ok {
@@ -443,7 +458,7 @@ func (l *ListElement[T, K]) mountRow(r *vrow[T, K]) {
 				}
 				return
 			case PointerCancel:
-				l.held = false
+				l.held, l.tapped = false, false
 				return
 			case PointerPress:
 			default:
@@ -452,29 +467,42 @@ func (l *ListElement[T, K]) mountRow(r *vrow[T, K]) {
 			if l.v.header != nil && l.v.header(i) {
 				return
 			}
+			if finger {
+				// A finger chooses as it lifts within the slop, not as it goes
+				// down, so a swipe starting on a row pans what scrolls around
+				// it without running selection side effects first.
+				l.tapped = true
+				return
+			}
 			if (l.reorder != nil || l.out != nil || l.drag != nil) && ev.Mods == 0 && ev.Clicks < 2 && l.ch.set != nil && l.ch.set.PeekLen() > 1 && l.ch.set.PeekHas(r.key) {
 				// Dragging the rows chosen keeps them; a click on one of them
 				// chooses it alone as the pointer goes up.
 				l.held = true
 				return
 			}
-			if l.editors != nil {
-				l.pressEdit(r, ev, reactive.Untrack(func() bool { return l.ch.chosen(r.key) }))
-			}
-			l.ch.click(i, ev.Mods)
-			if ev.Clicks == 2 && l.ch.activate != nil {
-				l.ch.activate(i)
-			}
+			l.choosePress(r, i, ev)
 		}
 	}
 	if (l.ch.sel != nil || l.ch.set != nil) && !l.ownLook {
-		bindChosen(e, id, r.key, l.ch.chosen, l.focus, &l.styles)
+		bindChosen(e, id, r.key, l.ch.chosen, l.focus, &l.v.chosen)
 	}
 	switch {
 	case l.reorder != nil:
 		l.reorderRow(r)
 	case l.out != nil:
 		l.dragOutRow(r)
+	}
+}
+
+// choosePress chooses row i on a primary press (or a finger's release),
+// arming inline rename when already chosen and activating on a double click.
+func (l *ListElement[T, K]) choosePress(r *vrow[T, K], i int, ev PointerEvent) {
+	if l.editors != nil {
+		l.pressEdit(r, ev, reactive.Untrack(func() bool { return l.ch.chosen(r.key) }))
+	}
+	l.ch.click(i, ev.Mods)
+	if ev.Clicks == 2 && l.ch.activate != nil {
+		l.ch.activate(i)
 	}
 }
 
@@ -555,7 +583,11 @@ func (l *ListElement[T, K]) EstimatedRowHeight(h float32) *ListElement[T, K] {
 // Overscan makes n rows beyond each edge of the view, 2 by default, for
 // Tab to reach and assistive technology to read.
 func (l *ListElement[T, K]) Overscan(n int) *ListElement[T, K] {
-	l.v.overscan = max(n, 0)
+	n = max(n, 0)
+	if l.Valid() && l.v.overscan != n {
+		l.v.overscan = n
+		l.c.e.mark(l.id, dirtyWindow)
+	}
 	return l
 }
 

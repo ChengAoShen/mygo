@@ -192,10 +192,10 @@ type nodeExt struct {
 	onPointer func(PointerEvent)
 	onPress   func(bool)
 	// fingerPans says onPointer only selects text, as a Selectable text's
-	// or container's does, or opens a menu button's menu as a mouse
-	// presses it: a finger pans over it rather than following it
-	// (touch.go), as before 1.0. Any other handler given it (OnPointer,
-	// Draggable) clears it.
+	// or container's does, chooses a list/table/grid row on press, or opens
+	// a menu button's menu as a mouse presses it: a finger pans over it
+	// rather than following it (touch.go), as before 1.0. Any other handler
+	// given it (OnPointer, Draggable) clears it.
 	fingerPans bool
 	// onMove hears the pointer move over it, not pressed.
 	onMove   func(x, y float32)
@@ -728,7 +728,8 @@ func (e *engine) askTidy() {
 
 // tidy frees what a window out of sight let go of since its last frame,
 // as a frame would: the nodes retired, and the styles that only they held,
-// swept at once rather than when due, as the window is idle. A window
+// which restStyles, run next as the window is idle, sweeps at once rather
+// than when due. A window
 // whose content is made anew out of sight, as an app's state changes
 // behind a locked screen, otherwise keeps every element it made until it
 // shows again. While a handler or a Dynamic's remaking runs (a nested run
@@ -745,9 +746,6 @@ func (e *engine) tidy() {
 	}
 	e.tidyAsked = false
 	e.recycle()
-	if e.styles.grown > 0 {
-		e.sweepStyles()
-	}
 }
 
 // recycle frees the nodes retired.

@@ -109,9 +109,10 @@ type touchExt struct {
 	onLongPress func()
 	// drags is the way its OnPointer follows a finger (DragAxis);
 	// onPinch hears two fingers pinch (OnPinch).
-	drags        panAxes
-	alwaysBounce bool
-	onPinch      func(Pinch)
+	drags           panAxes
+	alwaysBounce    bool
+	keyboardDismiss bool
+	onPinch         func(Pinch)
 	// refreshing and onRefresh are a pull to refresh's (PullToRefresh).
 	refreshing *Signal[bool]
 	onRefresh  func()
@@ -161,6 +162,15 @@ func (el Element) OnLongPress(fn func()) Element {
 func (el Element) AlwaysBounce() Element {
 	if id := el.node(); id != 0 && overscrollKind != overscrollNone {
 		el.c.e.touchOf(id).alwaysBounce = true
+	}
+	return el
+}
+
+// KeyboardDismiss clears focus and dismisses the software keyboard when a
+// finger begins panning inside the element.
+func (el Element) KeyboardDismiss() Element {
+	if id := el.node(); id != 0 {
+		el.c.e.touchOf(id).keyboardDismiss = true
 	}
 	return el
 }
@@ -503,7 +513,7 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 		if !t.panning {
 			dx, dy := x-t.x0, y-t.y0
 			if math.Hypot(float64(dx), float64(dy)) < float64(f.slop()) {
-				return t.waiting
+				return t.waiting || t.holds != 0 && e.gesture != nil && e.gesture.lifts(t.holds)
 			}
 			f.stopHold()
 			axis := panY
@@ -558,6 +568,7 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 				f.cancelPress()
 			}
 			t.target, t.axes = f.panTarget(t.x0, t.y0, axis)
+			f.dismissKeyboardOnPan(t.x0, t.y0)
 			// From where it went down, past the slop: the content does
 			// not jump.
 			t.lx, t.ly = x, y
@@ -797,6 +808,19 @@ func (f *fingers) scrollsAlong(id nodeID) (v, h bool) {
 	return v, h
 }
 
+func (f *fingers) dismissKeyboardOnPan(x, y float32) {
+	e := f.e
+	if e.focused == 0 && e.textInput == 0 {
+		return
+	}
+	for id := e.aroundDisabled(e.deepHit(Point{x, y})); id != 0; id = e.n(id).parent {
+		if xe := e.ext[id]; xe != nil && xe.touch != nil && xe.touch.keyboardDismiss {
+			e.ctx.Blur()
+			return
+		}
+	}
+}
+
 // pressNow presses where a finger waited.
 func (f *fingers) pressNow() {
 	e, t := f.e, &f.t
@@ -951,10 +975,17 @@ func (f *fingers) dragsPress(axis panAxes) bool {
 // inside it scrolls that way: but for content at its start that the
 // finger moves toward (toward > 0), which hands the finger on, as a
 // sheet's list scrolled to its top lets a finger going down drag the
-// sheet.
+// sheet. When what the finger pressed already moved away from x, y within
+// the slop (as a divider or column edge), start from it instead; keep
+// pressHit while it stays inside e.pressed so an intermediate scroll
+// container is not skipped.
 func (f *fingers) dragAlong(x, y float32, axis panAxes, toward float32) nodeID {
 	e := f.e
-	for id := e.pressHit(Point{x, y}); id != 0; id = e.n(id).parent {
+	start := e.pressHit(Point{x, y})
+	if e.pressed != 0 && !e.within(start, e.pressed) {
+		start = e.pressed
+	}
+	for id := start; id != 0; id = e.n(id).parent {
 		if e.disabledIn(id, 0) {
 			return 0
 		}
@@ -1911,6 +1942,12 @@ func (f *fingers) stretchLayer(id nodeID) *stretchLayer {
 		o.layer = &stretchLayer{}
 	}
 	return o.layer
+}
+
+func (f *fingers) invalidateStretch(id nodeID) {
+	if o := f.overOf(id); o != nil && o.layer != nil {
+		o.layer.drawn = false
+	}
 }
 
 func (f *fingers) paintStretched(p *Painter, id nodeID, st *cstyle, box, inner Rect, ox, oy, sx, sy float32, m scene.Affine, clips bool) bool {

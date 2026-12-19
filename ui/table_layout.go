@@ -231,7 +231,7 @@ func (t *tableCore) geom(rowW float32) *tableGeom {
 		share := max(room, 0) / float32(flex)
 		took := false
 		for k, j := range order {
-			if g.w[k] < 0 {
+			if g.w[k] == -1 {
 				if least := max(t.cols[j].MinWidth, tableFlexMin); least > share {
 					g.w[k] = -least - 1 // taken, told apart from those sharing
 					room -= least
@@ -758,6 +758,9 @@ func (t *tableCore) edge(c *Context, j int) {
 		p.Fill(Rect{x, r.Y + r.H/4, 1, r.H / 2}, e.style(el.id).TextColor, 0)
 	})
 	el.OnPointer(func(ev PointerEvent) { t.edgePointer(j, ev) })
+	// A finger moving across drags the edge rather than a draggable
+	// ancestor.
+	e.touchOf(el.id).drags = panX
 }
 
 // edgePointer resizes column j as its edge is dragged.
