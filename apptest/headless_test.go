@@ -115,9 +115,14 @@ func runHeadlessHelper() (int, bool) {
 func headlessSocketPath(t *testing.T, name string) string {
 	t.Helper()
 	dir := t.TempDir()
-	if runtime.GOOS == "darwin" {
+	switch runtime.GOOS {
+	case "darwin":
 		// macOS limits sun_path to 104 bytes; t.TempDir() can be long.
 		dir = "/tmp"
+	case "windows":
+		// Windows limits sun_path to 108 bytes with its NUL; t.TempDir()
+		// under a runner's profile reaches it.
+		dir = os.TempDir()
 	}
 	path := filepath.Join(dir, fmt.Sprintf("mygo-apptest-%s-%d.sock", name, os.Getpid()))
 	t.Cleanup(func() { os.Remove(path) })
