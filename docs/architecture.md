@@ -4894,15 +4894,17 @@ closed window is retained.
   into a color atlas, and subpixel glyphs, the coverage of each pixel's
   red, green and blue, into the color atlas as well. Text looks as each
   platform's own toolkit draws it, pixel for pixel, which tests against
-  AppKit, Direct2D and GTK 3 labels showed:
+  AppKit, Direct2D and GTK 3 labels showed (on Linux, with the options
+  GTK 4 gives its labels, below):
   - *Placement.* `System.Glyph` takes a glyph's pen position and places
     it as the engine does: Core Graphics' subpixel quantization, which
     AppKit leaves on, at `min(5, ⌈100/(3·px)⌉)` positions a pixel for
     glyphs of `px` pixels an em, left of the pen; DirectWrite's six
     positions a pixel for ClearType, eight in natural, four in natural
     symmetric and two in downsampled rendering, whole pixels in GDI and
-    aliased rendering, the nearest to the pen; GTK's whole pixels, as Pango rounds glyph
-    positions. `System.Baseline` snaps baselines likewise: down to the
+    aliased rendering, the nearest to the pen; GTK 4's four positions a
+    pixel, the nearest to the pen, as GSK draws hinted glyphs, or whole
+    pixels where metrics are hinted, as Pango then rounds glyph positions. `System.Baseline` snaps baselines likewise: down to the
     next pixel on macOS (Core Graphics floors in its y-up space),
     to the nearest on Windows, up on Linux. A glyph off its line's
     baseline (`Glyph.Y`), as a mark that shaping puts above or below its
@@ -4934,12 +4936,19 @@ closed window is retained.
     (`scene.TextParams`, Windows Terminal's reproduction of Direct2D's
     shaders), and half again as much contrast for the families Direct2D
     finds too thin for antialiasing, such as Courier New.
-  - *Linux.* Pango takes GTK's font options, which package ui reads from
-    `gtk-xft-*` (`platform.Theme.FontRendering`, given to
-    `System.SetFontRendering` with the interface font): the desktop's
-    antialiasing, subpixel order and hint style, with metrics hinted to
-    whole pixels and glyph positions rounded, as a GTK 3 label has them.
-    Subpixel antialiasing draws subpixel glyphs.
+  - *Linux.* Pango takes the font options GTK 4 gives its labels, which
+    package ui reads from GTK's settings (`platform.Theme.FontRendering`,
+    given to `System.SetFontRendering` with the interface font). Where
+    `gtk-font-rendering` is automatic, GTK's default since 4.16, they are
+    grayscale antialiasing, slight hinting and unhinted metrics with glyph
+    positions left fractional, so text measures in fractions of a DIP as
+    on the other platforms (#4137); where it is manual, and on GTK 4.14,
+    they are the desktop's `gtk-xft-*` antialiasing, subpixel order and
+    hint style, with metrics hinted to whole pixels and glyph positions
+    rounded as `gtk-hint-font-metrics` says (GTK 4.14 hints them at scale
+    1), as a GTK 3 label has them. Without GTK's settings (a `ui.Tester`),
+    text takes the automatic options. Subpixel antialiasing draws subpixel
+    glyphs.
   - *Decorations.* `System.Decorate` places underlines and strikethroughs
     as the platform does: Core Text's own geometry for AppKit, snapped in
     points, an underline as low and thick as the fonts under it want,
@@ -4949,7 +4958,7 @@ closed window is retained.
     point; Direct2D's, an underline at the font's offset rounded to whole
     pixels from the snapped baseline, a strikethrough from the baseline as
     laid out, with edges where its eight samples across and down a pixel
-    put them; GTK's, at Pango's metrics in whole pixels, the underline
+    put them; GTK's, at Pango's metrics (in whole pixels where they are hinted), the underline
     along a run's ink and advances, the strikethrough along its ink.
     `LineStyle` overrides the font: a thickness (`DecorationThickness`)
     around the line's middle, and an underline's offset

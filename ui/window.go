@@ -452,7 +452,7 @@ func (h *windowHost) uiFont() {
 	}
 	if h.conn.FontRendering != nil {
 		r := h.conn.FontRendering()
-		sys.SetFontRendering(r.Antialias, r.Hinting, r.Subpixels)
+		sys.SetFontRendering(r.Antialias, r.Hinting, r.Subpixels, r.HintMetrics)
 	}
 }
 

@@ -1598,7 +1598,8 @@ const (
 )
 
 // FontRendering is how the desktop's settings say to rasterize text, as
-// GTK's gtk-xft settings: each field is "" for the default, or unknown.
+// GTK has its labels rasterize it: each string is "" for the default, or
+// unknown.
 type FontRendering struct {
 	// Antialias is "none", "gray" or "subpixel".
 	Antialias string
@@ -1607,6 +1608,10 @@ type FontRendering struct {
 	// Subpixels is the order of the screen's subpixels: "rgb", "bgr",
 	// "vrgb" or "vbgr".
 	Subpixels string
+	// HintMetrics fits the metrics of fonts to whole pixels and puts
+	// glyphs on whole pixels, as GTK 3 did; GTK 4 lays text out unhinted
+	// unless its settings say otherwise.
+	HintMetrics bool
 }
 
 // PDFOptions configures Window.PrintToPDF; lengths are in inches.

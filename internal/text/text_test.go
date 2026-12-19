@@ -2852,7 +2852,9 @@ func TestNewSystemsUnreachable(t *testing.T) {
 // TestPlacement checks that glyphs go to the positions within a pixel the
 // system's text stack draws them at, and baselines to its whole pixels:
 // Core Graphics' two positions a pixel at 26 pixels an em, left of the pen,
-// and baselines down to the next pixel; GTK's whole pixels.
+// and baselines down to the next pixel; GSK's four positions a pixel, the
+// nearest to the pen, or whole pixels where metrics are hinted, as GTK
+// lays text out, and whole pixels for baselines.
 func TestPlacement(t *testing.T) {
 	s := newSystem()
 	l := s.Layout(Params{Text: "l", Style: Style{Size: 13}})
@@ -2868,12 +2870,18 @@ func TestPlacement(t *testing.T) {
 			t.Errorf("baseline 20.01 drawn at %v", b)
 		}
 	case "linux":
-		// Pango rounds glyph positions to the nearest whole pixel, as GTK.
-		if !same(at(10), at(10.49)) || same(at(10), at(10.5)) {
-			t.Error("not two positions a pixel")
+		if !same(at(10), at(10.12)) || same(at(10), at(10.13)) || !same(at(10.13), at(10.37)) || same(at(10.37), at(10.38)) {
+			t.Error("not four positions a pixel")
 		}
 		if b := s.Baseline(20.9); b != 20 {
 			t.Errorf("baseline 20.9 drawn at %v", b)
+		}
+		// Where metrics are hinted, Pango rounds glyph positions to the
+		// nearest whole pixel, as GTK 3.
+		s.SetFontRendering("gray", "slight", "", true)
+		g = s.Layout(Params{Text: "l", Style: Style{Size: 13}}).Lines[0].Glyphs[0]
+		if !same(at(10), at(10.49)) || same(at(10), at(10.5)) {
+			t.Error("not whole pixels where metrics are hinted")
 		}
 	case "windows":
 		if b := s.Baseline(20.6); b != 21 {
