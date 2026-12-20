@@ -112,3 +112,49 @@ func TestTouchHoldSelectingCanceled(t *testing.T) {
 		t.Errorf("after the cancel: selecting %v dragging %v", tt.rt.touch.selecting, tt.rt.selection.dragging)
 	}
 }
+
+// A read-only text area takes a held word and its handles as an editable
+// one does: the end handle dragged extends the selection, and nothing in
+// it changes.
+func TestTouchReadOnlyAreaHandles(t *testing.T) {
+	defer func(k overscroll) { overscrollKind = k }(overscrollKind)
+	overscrollKind = overscrollBounce
+	const text = "hello big world\nsecond line here"
+	v := text
+	var in *node
+	tt := coreNewTester(func(c *context) {
+		in = coreTextArea(c, &v).ReadOnly(true).Fill()
+	}, 300, 120)
+	tt.Frame()
+	tt.Frame()
+	tt.FingerDown(20, 12)
+	tt.Advance(600 * time.Millisecond)
+	tt.FingerUp(20, 12)
+	tt.Frame()
+	if got := in.st.editor.selectedText(); got != "hello" {
+		t.Fatalf("held: chose %q", got)
+	}
+	_, _, end, sel, ok := tt.rt.handles()
+	if !ok || sel.End != 5 {
+		t.Fatalf("handles: %v %v", ok, sel)
+	}
+	x, y := float32(end.X), float32(end.Y+end.H)
+	tt.FingerDown(x, y)
+	if tt.rt.touchText.held != handleEnd {
+		t.Fatalf("near the end handle, it holds %d", tt.rt.touchText.held)
+	}
+	tt.FingerMove(x+200, y+30)
+	tt.Frame()
+	tt.FingerUp(x+200, y+30)
+	tt.Frame()
+	if got := in.st.editor.selectedText(); got != text {
+		t.Errorf("dragged to the end: chose %q", got)
+	}
+	if v != text {
+		t.Errorf("the read-only text changed: %q", v)
+	}
+	// The input methods still do not see it.
+	if c, _ := in.st.textAdapter.client(); c != nil {
+		t.Error("a read-only input is open to input methods")
+	}
+}

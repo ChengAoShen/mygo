@@ -98,6 +98,61 @@ func (a *textInputAdapter) client() (TextInputClient, *state) {
 	return s.textClient, s
 }
 
+// handleClient is client for the touch handles: a read-only input's too,
+// whose selection a finger drags as it does an editable one's, though the
+// input methods (client) never see it.
+func (a *textInputAdapter) handleClient() (TextInputClient, *state) {
+	if a.rt.textInputClosed || a.rt.focused != a.id {
+		return nil, nil
+	}
+	s := a.rt.states[a.id]
+	if s == nil || s.textAdapter != a || s.textClient == nil || s.flags&flagDisabled != 0 {
+		return nil, nil
+	}
+	return s.textClient, s
+}
+
+// handleSelection, handleBounds, handleIndex and setHandleSelection are
+// Selection, BoundsForRange, IndexForPoint and SetTextSelection through
+// handleClient.
+func (a *textInputAdapter) handleSelection() platform.TextRange {
+	if c, _ := a.handleClient(); c != nil {
+		return platform.NormalizeTextRange(c.Selection().Range)
+	}
+	return platform.TextRange{}
+}
+
+func (a *textInputAdapter) handleBounds(r platform.TextRange) (platform.RectF, bool) {
+	c, s := a.handleClient()
+	if c == nil {
+		return platform.RectF{}, false
+	}
+	b, _, ok := c.BoundsForRange(r)
+	b = transformRect(s.world, Rect{X: s.x + b.X, Y: s.y + b.Y, W: b.W, H: b.H})
+	return a.rt.toWindow(platform.RectF{X: float64(b.X), Y: float64(b.Y), W: float64(b.W), H: float64(b.H)}), ok
+}
+
+func (a *textInputAdapter) handleIndex(x, y float64) (int, bool) {
+	c, s := a.handleClient()
+	if c == nil {
+		return 0, false
+	}
+	if _, ok := s.world.Inverse(); !ok {
+		return 0, false
+	}
+	z := a.rt.zoomFactor()
+	lx, ly := s.local(float32(x)/z, float32(y)/z)
+	return c.IndexForPoint(Point{lx, ly})
+}
+
+func (a *textInputAdapter) setHandleSelection(r platform.TextRange) {
+	c, _ := a.handleClient()
+	if set, ok := c.(TextInputSelectionSetter); ok && c != nil {
+		set.SetTextSelection(platform.NormalizeTextRange(r))
+		a.changed()
+	}
+}
+
 func (a *textInputAdapter) release() {
 	if s := a.rt.states[a.id]; s != nil && s.textAdapter == a && s.textClient != nil {
 		if _, marked := s.textClient.MarkedRange(); marked {

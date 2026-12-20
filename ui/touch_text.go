@@ -55,12 +55,13 @@ func (rt *engine) handles() (a *textInputAdapter, start, end platform.RectF, sel
 		return nil, start, end, sel, false
 	}
 	a = s.textAdapter
-	sel = a.Selection().Range
+	// Through handleClient: a read-only input's selection has handles too.
+	sel = a.handleSelection()
 	var got bool
-	if start, _, got = a.BoundsForRange(platform.TextRange{Start: sel.Start, End: sel.Start}); !got {
+	if start, got = a.handleBounds(platform.TextRange{Start: sel.Start, End: sel.Start}); !got {
 		return nil, start, end, sel, false
 	}
-	if end, _, got = a.BoundsForRange(platform.TextRange{Start: sel.End, End: sel.End}); !got {
+	if end, got = a.handleBounds(platform.TextRange{Start: sel.End, End: sel.End}); !got {
 		return nil, start, end, sel, false
 	}
 	// Hidden as what holds the text scrolled it away.
@@ -164,7 +165,7 @@ func (rt *engine) dragHandle(x, y float32) {
 	t := &rt.touchText
 	// The line above the finger, which hides what is under it.
 	wx, wy := rt.windowPoint(x, y)
-	i, found := a.IndexForPoint(wx, wy-12)
+	i, found := a.handleIndex(wx, wy-12)
 	if !found {
 		return
 	}
@@ -184,7 +185,7 @@ func (rt *engine) dragHandle(x, y float32) {
 		to.End = i
 	}
 	if to != sel {
-		a.SetTextSelection(to)
+		a.setHandleSelection(to)
 		rt.haptic("selection")
 	}
 	rt.touchSurface(func(s platform.TouchSurface) { s.ShowMagnifier(wx, wy) })
