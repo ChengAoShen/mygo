@@ -1,6 +1,7 @@
 package markdown
 
 import (
+	"html"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -351,7 +352,7 @@ func (sb *spanBuilder) codeMargin(st style.Attr, size float32) style.Attr {
 	if sb.codeEnd == 0 {
 		if k := len(sb.p.spans) - 1; k >= 0 {
 			r, _ := utf8.DecodeLastRuneInString(sb.p.spans[k].Text)
-			if m := sb.codeRoom(r, size); m > 0 {
+			if m := sb.codeRoom(r, size, false); m > 0 {
 				st = style.Of(st, style.MarginStart(m))
 			}
 		}
@@ -366,26 +367,53 @@ func (sb *spanBuilder) endCode(r rune) {
 	if sb.codeEnd == 0 {
 		return
 	}
-	if m, k := sb.codeRoom(r, sb.codeEnd), len(sb.p.spans)-1; m > 0 && k >= 0 {
+	if m, k := sb.codeRoom(r, sb.codeEnd, true), len(sb.p.spans)-1; m > 0 && k >= 0 {
 		sp := &sb.p.spans[k]
 		sp.Style = style.Of(sp.Style, style.MarginEnd(m))
 	}
 	sb.codeEnd = 0
 }
 
-// codeRoom returns the margin of code of the size beside r: room for its
+// codeRoom returns the margin of code of the size beside r, which comes
+// after the code when after is set, else before it: room for its
 // background and Theme.InlineCodeMargin past it, as CSS's text-autospace
 // spaces ideographs from Latin letters. A space beside it is room
 // enough, and punctuation, as a parenthesis or a comma, has its own: it
-// keeps only the background from covering it.
-func (sb *spanBuilder) codeRoom(r rune, size float32) float32 {
+// keeps only the background from covering it. Full-width punctuation
+// has room only on one side of its cell, as JLREQ and CLREQ set it,
+// which put no space between it and Latin text since that half of the
+// cell is blank: on the side its ink faces the code, it gets the margin
+// of an ideograph (#4086).
+func (sb *spanBuilder) codeRoom(r rune, size float32, after bool) float32 {
 	switch {
 	case unicode.IsSpace(r):
 		return 0
-	case unicode.IsPunct(r):
+	case unicode.IsPunct(r) && !wideInk(r, after):
 		return size * codeHug
 	}
 	return size*codeHug + sb.th.em(sb.th.InlineCodeMargin)
+}
+
+// wideInk reports whether r is full-width punctuation whose ink reaches
+// the side of its cell that faces code before it, when after is set, or
+// after it: an opening bracket draws in the end half of its cell; a
+// closing bracket, a comma, a full stop, a colon, a semicolon, an
+// exclamation or a question mark in the start half, as Chinese fonts
+// draw the last four; other full-width punctuation, as a wave dash,
+// across it. Katakana's middle dot, in the middle with room on both
+// sides, is not in these blocks.
+func wideInk(r rune, after bool) bool {
+	if !(r >= 0x3000 && r <= 0x303F || r >= 0xFE10 && r <= 0xFE1F ||
+		r >= 0xFE30 && r <= 0xFE4F || r >= 0xFF01 && r <= 0xFF60) {
+		return false
+	}
+	switch {
+	case unicode.Is(unicode.Ps, r) || unicode.Is(unicode.Pi, r):
+		return !after
+	case unicode.Is(unicode.Pe, r) || unicode.Is(unicode.Pf, r) || strings.ContainsRune("、。，．：；！？︐︑︒︓︔︕︖﹐﹑﹒﹔﹕﹖﹗", r):
+		return after
+	}
+	return true
 }
 
 // linkOf returns 1 + the index of the paraLink of the link being built,
@@ -544,7 +572,7 @@ func (sb *spanBuilder) inlines(from, to int, s spanStyle) {
 			}
 			sb.add("["+alt+"]", n.Start, n.End, false, cs)
 		case parser.HTML:
-			if !sb.inlineHTML(n) {
+			if !sb.inlineHTML(n, s) {
 				sb.add(n.Text, n.Start, n.End, true, s)
 			}
 		case parser.Math:
@@ -687,8 +715,9 @@ func itoa(n int) string {
 
 // inlineHTML applies the inline HTML tags of formatting language models
 // write, <b>, <i>, <code>, <br> and the like, and reports whether n's tag
-// was one: others show as text.
-func (sb *spanBuilder) inlineHTML(n *parser.Inline) bool {
+// was one: others show as text. An <img> shows its description, as a
+// Markdown image within text does, in style s.
+func (sb *spanBuilder) inlineHTML(n *parser.Inline, s spanStyle) bool {
 	tag := n.Text
 	t := strings.ToLower(strings.Trim(tag, "<>/ \t\n"))
 	if i := strings.IndexAny(t, " \t\n"); i >= 0 {
@@ -698,6 +727,19 @@ func (sb *spanBuilder) inlineHTML(n *parser.Inline) bool {
 	switch t {
 	case "br":
 		sb.addSpan("\n", n.Start, n.End, false, sb.style, 1)
+		return true
+	case "img":
+		if !closing {
+			cs := s
+			cs.color = sb.th.Muted
+			alt := htmlAttr(tag, "alt")
+			if alt == "" {
+				alt = "image"
+			}
+			sb.add("["+alt+"]", n.Start, n.End, false, cs)
+		}
+		return true
+	case "picture", "source":
 		return true
 	case "b", "strong", "i", "em", "u", "ins", "s", "del", "strike", "code", "kbd", "samp", "mark", "sub", "sup", "small":
 	default:
@@ -714,6 +756,51 @@ func (sb *spanBuilder) inlineHTML(n *parser.Inline) bool {
 		sb.html = append(sb.html, t)
 	}
 	return true
+}
+
+// htmlAttr returns the value of attribute name of HTML tag, entities
+// resolved, or "" when it has none.
+func htmlAttr(tag, name string) string {
+	i := strings.IndexAny(tag, " \t\n")
+	for i >= 0 && i < len(tag) {
+		i += len(tag[i:]) - len(strings.TrimLeft(tag[i:], " \t\n/"))
+		a := i
+		for i < len(tag) && !strings.ContainsRune(" \t\n=/>", rune(tag[i])) {
+			i++
+		}
+		key := tag[a:i]
+		if key == "" {
+			return ""
+		}
+		for i < len(tag) && strings.ContainsRune(" \t\n", rune(tag[i])) {
+			i++
+		}
+		val := ""
+		if i < len(tag) && tag[i] == '=' {
+			i++
+			for i < len(tag) && strings.ContainsRune(" \t\n", rune(tag[i])) {
+				i++
+			}
+			if i < len(tag) && (tag[i] == '"' || tag[i] == '\'') {
+				q := tag[i]
+				e := strings.IndexByte(tag[i+1:], q)
+				if e < 0 {
+					return ""
+				}
+				val, i = tag[i+1:i+1+e], i+2+e
+			} else {
+				a := i
+				for i < len(tag) && !strings.ContainsRune(" \t\n>", rune(tag[i])) {
+					i++
+				}
+				val = tag[a:i]
+			}
+		}
+		if strings.EqualFold(key, name) {
+			return html.UnescapeString(val)
+		}
+	}
+	return ""
 }
 
 // htmlStyle returns s with the inline HTML tags open applied.

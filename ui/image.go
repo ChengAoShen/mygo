@@ -462,10 +462,8 @@ func (st *imageState) resize(src ImageSource) {
 // view has Bitmap.Update paint the image again, while it shows src.
 func (st *imageState) view(src ImageSource) {
 	if b, ok := src.(*Bitmap); ok && b != nil {
-		for _, v := range b.views {
-			if v == st.el {
-				return
-			}
+		if slices.Contains(b.views, st.el) {
+			return
 		}
 		b.views = append(b.views, st.el)
 	}
@@ -479,12 +477,23 @@ func (st *imageState) unview(src ImageSource) {
 	}
 }
 
+// displaySize fits video with non-square pixels without changing the
+// source rectangle in the decoded image.
+func (b *Bitmap) displaySize() [2]float32 {
+	if b.img != nil && b.img.Surface != nil {
+		if d := b.img.Surface.DisplaySize; d[0] > 0 && d[1] > 0 {
+			return d
+		}
+	}
+	return [2]float32{float32(b.w), float32(b.h)}
+}
+
 // sizeOf returns the size of src, none for nil.
 func sizeOf(src ImageSource) [2]float32 {
 	switch s := src.(type) {
 	case *Bitmap:
 		if s != nil {
-			return [2]float32{float32(s.w), float32(s.h)}
+			return s.displaySize()
 		}
 	case *SVG:
 		if s != nil {
@@ -707,7 +716,8 @@ func (p *Painter) Image(src ImageSource, box Rect, fit Fit) {
 			return
 		}
 		iw, ih := float32(s.w), float32(s.h)
-		dst := p.fitted(box, iw, ih, fit)
+		size := s.displaySize()
+		dst := p.fitted(box, size[0], size[1], fit)
 		img, pixelated := s.img, s.pixelated
 		if d := p.snap(dst); d.W > 0 && d.H > 0 {
 			// Far smaller than its pixels, a level of it, as smooth; any
@@ -885,7 +895,7 @@ func (p *Painter) Icon(s *SVG, r Rect, c style.Color) {
 	}
 	start := int32(len(p.s.Glyphs))
 	c = c.Alpha(p.opacity)
-	p.s.Glyphs = append(p.s.Glyphs, scene.Glyph{X: d.X, Y: d.Y, W: float32(gi.W), H: float32(gi.H), U: gi.X, V: gi.Y, UW: gi.W, VH: gi.H, Color: sceneColor(c)})
+	p.s.Glyphs = append(p.s.Glyphs, scene.Glyph{X: d.X, Y: d.Y, W: float32(gi.W), H: float32(gi.H), U: gi.X, V: gi.Y, UW: gi.W, VH: gi.H, Color: sceneColor(c), Shape: true})
 	p.s.Ops = append(p.s.Ops, scene.Op{Kind: scene.OpGlyphs, Start: start, End: start + 1, Transform: p.xf})
 }
 

@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package video
 
@@ -628,6 +628,12 @@ func (e *gstEngine) handle(msg uintptr, kind uint32) {
 		// It plays once it settled (applyState).
 		e.applyState()
 	case gstMessageEOS:
+		if e.seeking || e.seekSet {
+			// Said before a seek, which flushed the pipeline, or will:
+			// the bus holds it until the seek started, and it would end
+			// the video as it plays on from where it was sought.
+			break
+		}
 		if e.state == media.Loading && !e.sinkHadPicture() {
 			// It played to its end, and no picture reached the sink, as
 			// for a file of sound alone, or one whose frames GStreamer's AVI
@@ -945,6 +951,16 @@ func (e *gstEngine) Close() error {
 	return nil
 }
 
+// NativePlayer returns the playbin's GstElement, or 0 once it is closed.
+func (e *gstEngine) NativePlayer() uintptr {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return 0
+	}
+	return e.pipe
+}
+
 func (e *gstEngine) free() {
 	if e.bus != 0 {
 		gstObjectUnref(e.bus)
@@ -962,3 +978,5 @@ func (e *gstEngine) free() {
 		e.memfd = -1
 	}
 }
+
+var _ media.NativePlayer = (*gstEngine)(nil)

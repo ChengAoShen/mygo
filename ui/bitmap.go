@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/png"
 	"math"
 	"weak"
 
@@ -140,6 +141,9 @@ func shrinkTo(s *scene.Image, w, h int) *scene.Image {
 // decodeImage decodes the bytes to a premultiplied RGBA bitmap, upright
 // as a JPEG's EXIF orientation says.
 func decodeImage(data []byte) (*scene.Image, error) {
+	if pngTooShort(data) {
+		return nil, png.FormatError("not enough pixel data")
+	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
@@ -149,6 +153,36 @@ func decodeImage(data []byte) (*scene.Image, error) {
 		s = orient(s, o)
 	}
 	return s, nil
+}
+
+// maxDeflateRatio is the most a deflate stream inflates by: a match of
+// 258 bytes in 2 bits.
+const maxDeflateRatio = 1032
+
+// pngTooShort reports whether data is a PNG whose header claims more
+// pixels than all its bytes could inflate to, which image/png would find
+// short only after allocating the picture its header sizes: a few bytes
+// must not cost a gigabyte. It is image/png's error, without the
+// allocation; a PNG that may hold its pixels is left to image/png.
+func pngTooShort(data []byte) bool {
+	h, ok, err := parseStreamPNGHeader(data)
+	if !ok || err != nil {
+		return false
+	}
+	channels := uint64(1)
+	switch h.colorType {
+	case 2:
+		channels = 3
+	case 4:
+		channels = 2
+	case 6:
+		channels = 4
+	}
+	bits := channels * uint64(max(h.depth, 1))
+	// Interlaced or not, the inflated data holds every pixel's bits
+	// once, and filter bytes besides.
+	most := (uint64(len(data))*maxDeflateRatio + 64) * 8
+	return uint64(h.w)*uint64(h.h) > most/bits
 }
 
 // ReleasePixels drops the CPU pixels of a bitmap, those of its picture and
@@ -343,10 +377,21 @@ func halveInto(dst, img *scene.Image) {
 		y0, y1 := 2*y, min(2*y+1, img.H-1)
 		r0, r1 := src[y0*stride:], src[y1*stride:]
 		o := out[4*w*y:]
-		for x := range w {
-			x0, x1 := 4*2*x, 4*min(2*x+1, img.W-1)
+		// Load both horizontal neighbors at once. Each 16-bit lane
+		// accumulates a single channel without carries into the next.
+		for x := range img.W / 2 {
+			a := binary.LittleEndian.Uint64(r0[8*x:])
+			b := binary.LittleEndian.Uint64(r1[8*x:])
+			const mask = 0x00ff00ff00ff00ff
+			rb := (a & mask) + (b & mask)
+			ga := ((a >> 8) & mask) + ((b >> 8) & mask)
+			rb = ((rb + (rb >> 32) + 0x20002) >> 2) & 0xff00ff
+			ga = ((ga + (ga >> 32) + 0x20002) >> 2) & 0xff00ff
+			binary.LittleEndian.PutUint32(o[4*x:], uint32(rb|ga<<8))
+		}
+		if img.W%2 != 0 {
 			for c := range 4 {
-				o[4*x+c] = uint8((uint32(r0[x0+c]) + uint32(r0[x1+c]) + uint32(r1[x0+c]) + uint32(r1[x1+c]) + 2) / 4)
+				o[4*(w-1)+c] = byte((uint16(r0[stride-4+c]) + uint16(r1[stride-4+c]) + 1) / 2)
 			}
 		}
 	}

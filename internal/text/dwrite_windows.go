@@ -9,6 +9,7 @@ import (
 	"hash/maphash"
 	"log"
 	"math"
+	"math/bits"
 	"reflect"
 	"runtime"
 	"slices"
@@ -933,7 +934,9 @@ func (e *dwrite) fontOf(face uintptr, size float32, text, cell bool) *Font {
 	var m dwFontMetrics
 	call(face, faceGetMetrics, uintptr(unsafe.Pointer(&m)))
 	em := size / float32(max(m.designUnitsPerEm, 1))
-	f := &Font{Size: size, Ascent: float32(m.ascent) * em, Descent: float32(m.descent) * em, LineGap: float32(m.lineGap) * em, native: face, thin: e.isThin(face), color: !text && isColor(face),
+	f := &Font{Size: size, Ascent: float32(m.ascent) * em, Descent: float32(m.descent) * em, LineGap: float32(m.lineGap) * em,
+		CapHeight: float32(m.capHeight) * em, XHeight: float32(m.xHeight) * em,
+		native: face, thin: e.isThin(face), color: !text && isColor(face),
 		underlineTop: float32(m.underlinePosition) * em, underlineThick: float32(m.underlineThickness) * em,
 		strikeTop: float32(m.strikethroughPosition) * em, strikeThick: float32(m.strikethroughThickness) * em}
 	if cell {
@@ -1712,7 +1715,7 @@ func (e *dwrite) decorate(r decoRange) []Stroke {
 		x0, x1 := r.span(i, j)
 		var top, thick float32
 		if r.d == Underline {
-			top = float32(math.Round(float64(base))) + float32(math.Round(float64(-f.underlineTop*s)))
+			top = e.baseline(base) + float32(math.Round(float64(-f.underlineTop*s)))
 			thick = f.underlineThick * s
 		} else {
 			top = base - f.strikeTop*s
@@ -1728,7 +1731,7 @@ func (e *dwrite) decorate(r decoRange) []Stroke {
 func eighths(v float32) float32 { return float32(math.Ceil(float64(v)*8-0.5)) / 8 }
 
 // baseline is the nearest whole pixel, where DirectWrite snaps baselines.
-func (e *dwrite) baseline(y float32) float32 { return float32(math.Round(float64(y))) }
+func (e *dwrite) baseline(y float32) float32 { return nearest(y) }
 
 func (e *dwrite) glyph(f *Font, id uint32, scale, dx float32, _ Shade, subpixel bool) bitmap {
 	return e.hinted(f, id, scale, dx, subpixel, true)
@@ -2617,4 +2620,22 @@ func (e *dwrite) close() {
 	}
 	e.params, e.custom, e.loader, e.system = 0, 0, 0, 0
 	e.factory, e.factory2, e.factory3, e.factory5 = 0, 0, 0, 0
+}
+
+// fontTable returns a copy of f's table tagged tag, nil if it has none
+// (tableReader).
+func (e *dwrite) fontTable(f *Font, tag uint32) []byte {
+	var data *byte
+	var size, exists uint32
+	var tableContext uintptr
+	// DirectWrite's tags are little-endian.
+	if failed(call(f.native, faceTryGetFontTable, uintptr(bits.ReverseBytes32(tag)), uintptr(unsafe.Pointer(&data)),
+		uintptr(unsafe.Pointer(&size)), uintptr(unsafe.Pointer(&tableContext)), uintptr(unsafe.Pointer(&exists)))) || exists == 0 {
+		return nil
+	}
+	defer call(f.native, faceReleaseFontTable, tableContext)
+	if data == nil || size == 0 {
+		return nil
+	}
+	return append([]byte(nil), unsafe.Slice(data, size)...)
 }

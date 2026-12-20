@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/egoist/mygo/internal/automationdiscovery"
 	"github.com/egoist/mygo/internal/platform"
 )
 
@@ -76,6 +77,7 @@ func errorf(code, format string, args ...any) *Error {
 // the focused one, else the first. Methods are called from the goroutines
 // of connections, and hop to the main thread for what they touch.
 type driver interface {
+	instance() automationdiscovery.Identity
 	windows() ([]windowInfo, error)
 	tree(window int) (int, *platform.AccessTree, map[uint64]any, error)
 	act(window int, ev platform.SurfaceEvent) error
@@ -147,6 +149,15 @@ func call(d driver, req request) (any, error) {
 	switch req.Method {
 	case "":
 		return nil, errorf(codeInvalid, "the request has no method")
+	case "instance":
+		if err := params(req, &struct{}{}); err != nil {
+			return nil, err
+		}
+		id := d.instance()
+		if id.PID == 0 {
+			return nil, errorf(codeUnsupported, "this app uses an explicit socket")
+		}
+		return id, nil
 	case "windows":
 		if err := params(req, &struct{}{}); err != nil {
 			return nil, err
@@ -355,8 +366,16 @@ func act(d driver, p actParams) (any, error) {
 	}
 	id := uint64(p.ID)
 	if hasKey {
-		var want bytes.Buffer
-		if err := json.Compact(&want, p.Key); err != nil {
+		// Decoded and written anew, for keys to compare equal however the
+		// client escapes their characters, as & or \u0026.
+		var v any
+		dec := json.NewDecoder(bytes.NewReader(p.Key))
+		dec.UseNumber()
+		if err := dec.Decode(&v); err != nil {
+			return nil, errorf(codeInvalid, "key: %v", err)
+		}
+		want, err := json.Marshal(v)
+		if err != nil {
 			return nil, errorf(codeInvalid, "key: %v", err)
 		}
 		_, t, keys, err := d.tree(p.Window)
@@ -369,16 +388,16 @@ func act(d driver, p actParams) (any, error) {
 			if !ok {
 				continue
 			}
-			if b, err := json.Marshal(keyJSON(k)); err == nil && bytes.Equal(b, want.Bytes()) {
+			if b, err := json.Marshal(keyJSON(k)); err == nil && bytes.Equal(b, want) {
 				id = node.ID
 				n++
 			}
 		}
 		switch {
 		case n == 0:
-			return nil, errorf(codeNoElement, "no element has the key %s", want.Bytes())
+			return nil, errorf(codeNoElement, "no element has the key %s", p.Key)
 		case n > 1:
-			return nil, errorf(codeInvalid, "%d elements have the key %s: act on one by its id", n, want.Bytes())
+			return nil, errorf(codeInvalid, "%d elements have the key %s: act on one by its id", n, p.Key)
 		}
 	}
 	ev := platform.SurfaceEvent{Kind: platform.AccessAction, ID: id, Action: kind, Text: p.Text, From: p.From, To: p.To}

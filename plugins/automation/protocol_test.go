@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/internal/automationdiscovery"
 	"github.com/egoist/mygo/internal/platform"
 )
 
@@ -32,6 +33,8 @@ type fakeDriver struct {
 	evalFn func(string) (any, error)
 	waited time.Duration
 }
+
+func (d *fakeDriver) instance() automationdiscovery.Identity { return automationdiscovery.Identity{} }
 
 func (d *fakeDriver) windows() ([]windowInfo, error) {
 	return []windowInfo{{ID: 1, Title: "Counter", Kind: "content", Bounds: rect{10, 20, 300, 200}, Focused: true, Visible: true}}, nil
@@ -250,6 +253,27 @@ func TestActRequest(t *testing.T) {
 	}
 }
 
+// TestActKeysAnyEscape: a key names its element however the client's JSON
+// escapes it.
+func TestActKeysAnyEscape(t *testing.T) {
+	for _, c := range []struct {
+		key  any
+		json string
+	}{
+		{"R&D", `"R&D"`}, {"R&D", `"R\u0026D"`}, {"café", `"café"`}, {"café", `"caf\u00e9"`},
+		{uint64(1<<63 + 1), `9223372036854775809`},
+	} {
+		d := &fakeDriver{
+			access: &platform.AccessTree{Nodes: []platform.AccessNode{{ID: 7, Role: platform.RoleButton, Parent: -1}}},
+			keys:   map[uint64]any{7: c.key},
+		}
+		m := do(t, d, `{"id": 1, "method": "act", "params": {"key": `+c.json+`, "action": "press"}}`)
+		if m["error"] != nil || len(d.acted) != 1 || d.acted[0].ID != 7 {
+			t.Errorf("act on the key %s: error %v, acted %+v", c.json, m["error"], d.acted)
+		}
+	}
+}
+
 func TestInputRequest(t *testing.T) {
 	d := &fakeDriver{}
 	m := do(t, d, `{"id": 1, "method": "input", "params": {"events": [
@@ -300,6 +324,8 @@ func TestInputRequest(t *testing.T) {
 		`[{"type": "key", "key": "Hyper+A"}]`,
 		`[{"type": "key", "key": "VolumeUp"}]`,
 		`[{"type": "click", "button": "fourth"}]`,
+		`[{"type": "click", "clicks": 100000}]`,
+		`[{"type": "click", "clicks": 9}]`,
 		`[{"type": "click", "mods": ["fn"]}]`,
 		`[{"type": "text"}]`,
 	} {
@@ -310,6 +336,13 @@ func TestInputRequest(t *testing.T) {
 		if len(d.sent) != n {
 			t.Errorf("%s: sent events before failing", events)
 		}
+	}
+	n := len(d.sent)
+	if m := do(t, d, `{"id": 1, "method": "input", "params": {"events": [{"type": "click", "clicks": 8}]}}`); m["error"] != nil {
+		t.Errorf("clicks 8: %v", m["error"])
+	}
+	if len(d.sent) != n+17 {
+		t.Errorf("clicks 8 sent %d events, want 17 (move plus 8 pairs)", len(d.sent)-n)
 	}
 }
 
