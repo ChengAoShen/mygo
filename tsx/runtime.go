@@ -520,8 +520,7 @@ func renderErrorView(err error) {
 }
 
 func formatRuntimeError(r *engine.Realm, err error) error {
-	var exc *engine.Exception
-	if errors.As(err, &exc) {
+	if exc, ok := errors.AsType[*engine.Exception](err); ok {
 		if stack := r.StackTrace(exc.Value); stack != "" {
 			return fmt.Errorf("%s", stack)
 		}

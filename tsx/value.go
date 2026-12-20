@@ -418,7 +418,7 @@ func jsArrayValues(r *engine.Realm, o *engine.Object) []engine.Value {
 	}
 	n := int(o.ArrayLength())
 	out := make([]engine.Value, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		v, err := o.GetIndex(r, uint32(i))
 		if err == nil {
 			out[i] = v

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -174,9 +175,7 @@ WebAssembly, named by its content: a static site, to serve from anywhere.`)
 		if opts.overlay == nil {
 			opts.overlay = map[string]string{}
 		}
-		for k, v := range tsxOverlay {
-			opts.overlay[k] = v
-		}
+		maps.Copy(opts.overlay, tsxOverlay)
 		opts.tsxPrebuilt = true
 	}
 	if !opts.debug {

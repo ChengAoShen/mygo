@@ -590,9 +590,7 @@ func (s *session) callAsync(_ *engine.Realm, fd *engine.FunctionData, _ engine.V
 		return engine.Undefined(), err
 	}
 	pObj := s.r.NewHostPromise()
-	s.pendingAsync.Add(1)
-	go func() {
-		defer s.pendingAsync.Done()
+	s.pendingAsync.Go(func() {
 		var out []reflect.Value
 		var callErr error
 		func() {
@@ -623,7 +621,7 @@ func (s *session) callAsync(_ *engine.Realm, fd *engine.FunctionData, _ engine.V
 			}
 			_ = s.settlePromise(pObj, val, false)
 		})
-	}()
+	})
 	return engine.ObjectValue(pObj), nil
 }
 
@@ -660,7 +658,7 @@ func (s *session) convertArgs(bc *boundCallable, args []engine.Value, withCtx bo
 	if extra == 1 {
 		in[0] = reflect.ValueOf(s.ctx)
 	}
-	for i := 0; i < fixed; i++ {
+	for i := range fixed {
 		var v engine.Value = engine.Undefined()
 		if i < len(args) {
 			v = args[i]

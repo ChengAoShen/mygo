@@ -529,8 +529,8 @@ func parseLengthString(s string, allowNeg bool) style.Length {
 	case "fit-content", "fit":
 		return style.Fit
 	}
-	if strings.HasSuffix(s, "%") {
-		if f, err := strconv.ParseFloat(strings.TrimSuffix(s, "%"), 32); err == nil {
+	if before, ok := strings.CutSuffix(s, "%"); ok {
+		if f, err := strconv.ParseFloat(before, 32); err == nil {
 			return style.Percent(float32(f))
 		}
 	}

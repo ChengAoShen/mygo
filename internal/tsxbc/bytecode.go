@@ -115,7 +115,7 @@ func DecodeBundle(data []byte) (*Bundle, error) {
 	}
 
 	mods := make(map[string]*Module, count)
-	for i := uint64(0); i < count; i++ {
+	for range count {
 		name, err := r.readString()
 		if err != nil {
 			return nil, fmt.Errorf("tsx: decode module name: %w", err)
@@ -592,7 +592,7 @@ func (r *bcReader) readStringSlice() ([]string, error) {
 		return nil, io.ErrUnexpectedEOF
 	}
 	out := make([]string, n)
-	for i := uint64(0); i < n; i++ {
+	for i := range n {
 		s, err := r.readString()
 		if err != nil {
 			return nil, err
@@ -656,7 +656,7 @@ func (r *bcReader) readFunction() (*bytecode.Function, error) {
 	}
 	if codeLen > 0 {
 		fn.Code = make([]uint32, codeLen)
-		for i := uint64(0); i < codeLen; i++ {
+		for i := range codeLen {
 			fn.Code[i], err = r.readUint32()
 			if err != nil {
 				return nil, err
@@ -672,7 +672,7 @@ func (r *bcReader) readFunction() (*bytecode.Function, error) {
 	}
 	if constLen > 0 {
 		fn.Consts = make([]bytecode.Const, constLen)
-		for i := uint64(0); i < constLen; i++ {
+		for i := range constLen {
 			fn.Consts[i], err = r.readConst()
 			if err != nil {
 				return nil, err
@@ -688,7 +688,7 @@ func (r *bcReader) readFunction() (*bytecode.Function, error) {
 	}
 	if hLen > 0 {
 		fn.Handlers = make([]bytecode.Handler, hLen)
-		for i := uint64(0); i < hLen; i++ {
+		for i := range hLen {
 			st, err := r.readUvarint()
 			if err != nil {
 				return nil, err
@@ -728,7 +728,7 @@ func (r *bcReader) readFunction() (*bytecode.Function, error) {
 	}
 	if capLen > 0 {
 		fn.CaptureLayout = make(bytecode.CaptureLayout, capLen)
-		for i := uint64(0); i < capLen; i++ {
+		for i := range capLen {
 			slot, err := r.readUvarint()
 			if err != nil {
 				return nil, err
@@ -747,7 +747,7 @@ func (r *bcReader) readFunction() (*bytecode.Function, error) {
 		fn.LineTable = make([]bytecode.LineEntry, ltLen)
 		var pc uint32
 		var line int32
-		for i := uint64(0); i < ltLen; i++ {
+		for i := range ltLen {
 			dpc, err := r.readUvarint()
 			if err != nil {
 				return nil, err
@@ -805,7 +805,7 @@ func (r *bcReader) readFunction() (*bytecode.Function, error) {
 		}
 		if expLen > 0 {
 			m.Exports = make([]bytecode.Export, expLen)
-			for i := uint64(0); i < expLen; i++ {
+			for i := range expLen {
 				en, err := r.readString()
 				if err != nil {
 					return nil, err
@@ -829,7 +829,7 @@ func (r *bcReader) readFunction() (*bytecode.Function, error) {
 			}
 			if reqLen > 0 {
 				l.Requests = make([]bytecode.Request, reqLen)
-				for i := uint64(0); i < reqLen; i++ {
+				for i := range reqLen {
 					sp, err := r.readString()
 					if err != nil {
 						return nil, err
@@ -851,7 +851,7 @@ func (r *bcReader) readFunction() (*bytecode.Function, error) {
 			}
 			if impLen > 0 {
 				l.Imports = make([]bytecode.Import, impLen)
-				for i := uint64(0); i < impLen; i++ {
+				for i := range impLen {
 					rq, err := r.readVarint()
 					if err != nil {
 						return nil, err
@@ -885,7 +885,7 @@ func (r *bcReader) readFunction() (*bytecode.Function, error) {
 			}
 			if reLen > 0 {
 				l.Reexports = make([]bytecode.Reexport, reLen)
-				for i := uint64(0); i < reLen; i++ {
+				for i := range reLen {
 					nm, err := r.readString()
 					if err != nil {
 						return nil, err
@@ -919,7 +919,7 @@ func (r *bcReader) readFunction() (*bytecode.Function, error) {
 			}
 			if stLen > 0 {
 				l.Stars = make([]bytecode.Star, stLen)
-				for i := uint64(0); i < stLen; i++ {
+				for i := range stLen {
 					rq, err := r.readVarint()
 					if err != nil {
 						return nil, err
@@ -974,7 +974,7 @@ func (r *bcReader) readFunction() (*bytecode.Function, error) {
 		}
 		if evLen > 0 {
 			ex.Evals = make([]*bytecode.EvalScope, evLen)
-			for i := uint64(0); i < evLen; i++ {
+			for i := range evLen {
 				if ex.Evals[i], err = r.readEvalScope(); err != nil {
 					return nil, err
 				}
@@ -991,7 +991,7 @@ func (r *bcReader) readFunction() (*bytecode.Function, error) {
 	}
 	if chLen > 0 {
 		fn.Children = make([]*bytecode.Function, chLen)
-		for i := uint64(0); i < chLen; i++ {
+		for i := range chLen {
 			fn.Children[i], err = r.readFunction()
 			if err != nil {
 				return nil, err
@@ -1031,7 +1031,7 @@ func (r *bcReader) readConst() (bytecode.Const, error) {
 			}
 			if uLen > 0 {
 				c.Units = make([]uint16, uLen)
-				for i := uint64(0); i < uLen; i++ {
+				for i := range uLen {
 					u, err := r.readUvarint()
 					if err != nil {
 						return c, err
@@ -1139,7 +1139,7 @@ func (r *bcReader) readEvalLevel() (*bytecode.EvalLevel, error) {
 	var tdz []bool
 	if tLen > 0 {
 		tdz = make([]bool, tLen)
-		for i := uint64(0); i < tLen; i++ {
+		for i := range tLen {
 			if tdz[i], err = r.readBool(); err != nil {
 				return nil, err
 			}

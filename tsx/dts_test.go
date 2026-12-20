@@ -20,9 +20,9 @@ type dtsItem struct {
 
 type dtsMathService struct{}
 
-func (dtsMathService) Add(a, b int) int                               { return a + b }
+func (dtsMathService) Add(a, b int) int                                 { return a + b }
 func (dtsMathService) SlowDouble(_ context.Context, n int) (int, error) { return n * 2, nil }
-func (dtsMathService) MakeItem(id int, name string) dtsItem           { return dtsItem{ID: id, Name: name} }
+func (dtsMathService) MakeItem(id int, name string) dtsItem             { return dtsItem{ID: id, Name: name} }
 
 type dtsCardProps struct {
 	Heading string `json:"heading"`

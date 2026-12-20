@@ -335,12 +335,10 @@ func collectImportedNames(mods map[string]*Module, targetSpec string) []string {
 }
 
 func formatCompileError(err error) error {
-	var se *syntax.Error
-	if errors.As(err, &se) {
+	if se, ok := errors.AsType[*syntax.Error](err); ok {
 		return &SyntaxError{File: se.Name, Line: se.Line, Column: se.Col, Message: se.Message()}
 	}
-	var ce *compiler.Error
-	if errors.As(err, &ce) {
+	if ce, ok := errors.AsType[*compiler.Error](err); ok {
 		return &SyntaxError{File: ce.Name, Line: ce.Line, Column: ce.Col, Message: strings.TrimPrefix(ce.Msg, "SyntaxError: ")}
 	}
 	return err

@@ -443,22 +443,22 @@ func skipWSAndComments(s string, i int) int {
 
 // jsxNode represents a parsed JSX element or fragment.
 type jsxNode struct {
-	fragment    bool
-	tag         string // raw tag name, e.g. "Column", "UI.Button", "button"
-	attrs       []jsxAttr
-	children    []jsxChild
-	startPos    int
-	endPos      int
-	newlines    int // total '\n' inside [startPos, endPos)
+	fragment bool
+	tag      string // raw tag name, e.g. "Column", "UI.Button", "button"
+	attrs    []jsxAttr
+	children []jsxChild
+	startPos int
+	endPos   int
+	newlines int // total '\n' inside [startPos, endPos)
 }
 
 type jsxAttr struct {
-	spread  bool
-	name    string
-	isBool  bool   // shorthand `disabled`
-	strVal  string // quoted string value (already decoded)
-	isStr   bool
-	expr    string // transpiled JS/TS expression
+	spread bool
+	name   string
+	isBool bool   // shorthand `disabled`
+	strVal string // quoted string value (already decoded)
+	isStr  bool
+	expr   string // transpiled JS/TS expression
 }
 
 type jsxChildKind uint8
