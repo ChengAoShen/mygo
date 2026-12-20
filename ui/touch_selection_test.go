@@ -49,7 +49,12 @@ func TestTouchHoldExtendsContainerSelection(t *testing.T) {
 	if s.Y != 0 {
 		t.Errorf("the move scrolled to %v", s.Y)
 	}
-	// Moved back before where it started, the word stays chosen.
+	// Moved back before where it started, the word stays chosen. (A tap
+	// first, away from the handles, which take a finger near them.)
+	x, y = selectableAt(t, tt, "Alpha beta", 0)
+	tt.FingerDown(x, y)
+	tt.FingerUp(x, y)
+	tt.Frame()
 	holdWord(t, tt, "Gamma delta", 8)
 	x, y = selectableAt(t, tt, "Alpha beta", 1)
 	tt.FingerMove(x, y)
@@ -156,5 +161,90 @@ func TestTouchReadOnlyAreaHandles(t *testing.T) {
 	// The input methods still do not see it.
 	if c, _ := in.st.textAdapter.client(); c != nil {
 		t.Error("a read-only input is open to input methods")
+	}
+}
+
+// A container's selection that a finger made has handles at its ends,
+// which drag them across its paragraphs; a tap elsewhere takes them away.
+func TestTouchContainerHandles(t *testing.T) {
+	defer func(k overscroll) { overscrollKind = k }(overscrollKind)
+	overscrollKind = overscrollBounce
+	tt := coreNewTester(func(c *context) {
+		coreColumn(c).Selectable().Padding(12).Gap(8).Children(func() {
+			coreText(c, "Alpha beta")
+			coreText(c, "Gamma delta")
+		})
+	}, 300, 150)
+	tt.Frame()
+	tt.Frame()
+	if _, _, _, _, ok := tt.rt.containerHandles(); ok {
+		t.Fatal("handles before any selection")
+	}
+	holdWord(t, tt, "Alpha beta", 7)
+	x, y := selectableAt(t, tt, "Alpha beta", 7)
+	tt.FingerUp(x, y)
+	tt.Frame()
+	start, end, showStart, showEnd, ok := tt.rt.containerHandles()
+	if !ok || !showStart || !showEnd {
+		t.Fatalf("handles: %v %v %v", ok, showStart, showEnd)
+	}
+	// The end handle, dragged to the end of the second paragraph.
+	hx, hy := float32(end.X), float32(end.Y+end.H)
+	tt.FingerDown(hx, hy)
+	if tt.rt.touchText.held != handleEnd {
+		t.Fatalf("near the end handle, it holds %d", tt.rt.touchText.held)
+	}
+	tx, ty := selectableAt(t, tt, "Gamma delta", 11)
+	tt.FingerMove(tx+20, ty+12)
+	tt.Frame()
+	tt.FingerUp(tx+20, ty+12)
+	tt.Frame()
+	tt.Key(Cmd, KeyC)
+	if got := tt.Clipboard(); got != "beta\nGamma delta" {
+		t.Fatalf("end dragged: chose %q", got)
+	}
+	// The start handle, dragged to the start of the first.
+	start, _, _, _, _ = tt.rt.containerHandles()
+	hx, hy = float32(start.X), float32(start.Y)
+	tt.FingerDown(hx, hy)
+	if tt.rt.touchText.held != handleStart {
+		t.Fatalf("near the start handle, it holds %d", tt.rt.touchText.held)
+	}
+	tx, ty = selectableAt(t, tt, "Alpha beta", 0)
+	tt.FingerMove(tx-20, ty+12)
+	tt.Frame()
+	tt.FingerUp(tx-20, ty+12)
+	tt.Frame()
+	tt.Key(Cmd, KeyC)
+	if got := tt.Clipboard(); got != "Alpha beta\nGamma delta" {
+		t.Fatalf("start dragged: chose %q", got)
+	}
+	// A tap on the text leaves a caret: no handles.
+	tx, ty = selectableAt(t, tt, "Gamma delta", 3)
+	tt.FingerDown(tx, ty)
+	tt.FingerUp(tx, ty)
+	tt.Frame()
+	if _, _, _, _, ok := tt.rt.containerHandles(); ok {
+		t.Error("handles after a tap")
+	}
+}
+
+// A mouse's selection in a container has no handles.
+func TestMouseContainerSelectionHasNoHandles(t *testing.T) {
+	tt := coreNewTester(func(c *context) {
+		coreColumn(c).Selectable().Padding(12).Gap(8).Children(func() {
+			coreText(c, "Alpha beta")
+			coreText(c, "Gamma delta")
+		})
+	}, 300, 150)
+	tt.Frame()
+	x, y := selectableAt(t, tt, "Alpha beta", 0)
+	tt.Press(x, y)
+	x, y = selectableAt(t, tt, "Gamma delta", 5)
+	tt.Move(x, y)
+	tt.Release(x, y)
+	tt.Frame()
+	if _, _, _, _, ok := tt.rt.containerHandles(); ok {
+		t.Error("a mouse's selection has handles")
 	}
 }
