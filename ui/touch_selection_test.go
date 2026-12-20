@@ -1,0 +1,114 @@
+package ui
+
+import (
+	"testing"
+	"time"
+)
+
+// holdWord holds a finger on paragraph text at rune at for a long press.
+func holdWord(t *testing.T, tt *Tester, text string, at int) {
+	t.Helper()
+	x, y := selectableAt(t, tt, text, at)
+	tt.FingerDown(x, y)
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+}
+
+// A finger held on a Selectable container's text chooses a word; moved on,
+// still down, it extends the selection, as iOS's text does, and neither
+// scrolls what holds the text nor clicks as it lifts.
+func TestTouchHoldExtendsContainerSelection(t *testing.T) {
+	defer func(k overscroll) { overscrollKind = k }(overscrollKind)
+	overscrollKind = overscrollBounce
+	var s ScrollState
+	tt := coreNewTester(func(c *context) {
+		coreScroll(c).Fill().TrackScroll(&s).Children(func() {
+			coreColumn(c).Selectable().Padding(12).Gap(8).Children(func() {
+				coreText(c, "Alpha beta")
+				coreText(c, "Gamma delta")
+				coreBox(c).Height(600).Shrink(0)
+			})
+		})
+	}, 300, 200)
+	tt.Frame()
+	tt.Frame()
+	holdWord(t, tt, "Alpha beta", 7)
+	tt.Key(Cmd, KeyC)
+	if got := tt.Clipboard(); got != "beta" {
+		t.Fatalf("held: chose %q", got)
+	}
+	x, y := selectableAt(t, tt, "Gamma delta", 2)
+	tt.FingerMove(x, y)
+	tt.Frame()
+	tt.FingerUp(x, y)
+	tt.Frame()
+	tt.Key(Cmd, KeyC)
+	if got := tt.Clipboard(); got != "beta\nGamma" {
+		t.Errorf("held and moved: chose %q, want %q", got, "beta\nGamma")
+	}
+	if s.Y != 0 {
+		t.Errorf("the move scrolled to %v", s.Y)
+	}
+	// Moved back before where it started, the word stays chosen.
+	holdWord(t, tt, "Gamma delta", 8)
+	x, y = selectableAt(t, tt, "Alpha beta", 1)
+	tt.FingerMove(x, y)
+	tt.Frame()
+	tt.FingerUp(x, y)
+	tt.Frame()
+	tt.Key(Cmd, KeyC)
+	if got := tt.Clipboard(); got != "Alpha beta\nGamma delta" {
+		t.Errorf("moved back: chose %q", got)
+	}
+}
+
+// A finger held on what asks for its own long press (LongPressed) still
+// gives it the press: its moves do not select.
+func TestTouchHoldLongPressedDoesNotSelect(t *testing.T) {
+	var held bool
+	tt := coreNewTester(func(c *context) {
+		col := coreColumn(c).Selectable().Padding(12).Gap(8)
+		col.Children(func() {
+			b := coreBox(c).Padding(4)
+			b.Children(func() { coreText(c, "Alpha beta").Unselectable() })
+			if b.LongPressed() {
+				held = true
+			}
+			coreText(c, "Gamma delta")
+		})
+	}, 300, 150)
+	tt.Frame()
+	tt.Frame()
+	tt.FingerDown(30, 22)
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	if !held {
+		t.Fatal("no long press")
+	}
+	if tt.rt.touch.selecting {
+		t.Error("a LongPressed element's press selects")
+	}
+	tt.FingerUp(30, 22)
+	tt.Frame()
+}
+
+// The system taking the finger away ends the selecting.
+func TestTouchHoldSelectingCanceled(t *testing.T) {
+	tt := coreNewTester(func(c *context) {
+		coreColumn(c).Selectable().Padding(12).Gap(8).Children(func() {
+			coreText(c, "Alpha beta")
+			coreText(c, "Gamma delta")
+		})
+	}, 300, 150)
+	tt.Frame()
+	tt.Frame()
+	holdWord(t, tt, "Alpha beta", 7)
+	if !tt.rt.touch.selecting {
+		t.Fatal("not selecting after the hold")
+	}
+	tt.FingerCancel()
+	tt.Frame()
+	if tt.rt.touch.selecting || tt.rt.selection.dragging {
+		t.Errorf("after the cancel: selecting %v dragging %v", tt.rt.touch.selecting, tt.rt.selection.dragging)
+	}
+}

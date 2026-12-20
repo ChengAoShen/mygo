@@ -160,6 +160,10 @@ type touchPan struct {
 	// press gave the finger to the mouse's handling, to drag what it holds.
 	holds    uint64
 	dragging bool
+	// selecting says a long press chose a word of a Selectable container's
+	// text: the finger's moves extend that selection, as iOS's text does,
+	// rather than being swallowed.
+	selecting bool
 	// edge says it swipes back from the screen's edge.
 	edge bool
 	// aimX and aimY are how far from the finger what it took is (aimTouch).
@@ -233,6 +237,16 @@ func (rt *engine) touchEvent(ev platform.SurfaceEvent, x, y float32) bool {
 			rt.dragHandle(x, y)
 			return true
 		}
+		if t.selecting {
+			// Neither a pan nor the mouse's handling: the selection follows.
+			rt.hideEditMenu()
+			rt.moveTextSelection(x, y)
+			t.lx, t.ly = x, y
+			wx, wy := rt.windowPoint(x, y)
+			rt.touchSurface(func(s platform.TouchSurface) { s.ShowMagnifier(wx, wy) })
+			rt.requestFrame()
+			return true
+		}
 		if t.swallow {
 			if !t.caught || math.Hypot(float64(x-t.x0), float64(y-t.y0)) < touchSlop {
 				return true
@@ -300,6 +314,15 @@ func (rt *engine) touchEvent(ev platform.SurfaceEvent, x, y float32) bool {
 		rt.releaseCaught(&was)
 		if rt.touchText.held != handleNone {
 			rt.touchText.held = handleNone
+			rt.touchSurface(func(s platform.TouchSurface) { s.HideMagnifier() })
+			if s := rt.states[rt.touchText.id]; s != nil {
+				rt.showEditMenu(s)
+			}
+			rt.requestFrame()
+			return true
+		}
+		if was.selecting {
+			// No click: the menu comes back over what it chose.
 			rt.touchSurface(func(s platform.TouchSurface) { s.HideMagnifier() })
 			if s := rt.states[rt.touchText.id]; s != nil {
 				rt.showEditMenu(s)
@@ -410,7 +433,7 @@ func (rt *engine) cancelTouch() {
 	was := *t
 	*t = touchPan{}
 	rt.releaseCaught(&was)
-	if rt.touchText.held != handleNone {
+	if rt.touchText.held != handleNone || was.selecting {
 		rt.touchText.held = handleNone
 		rt.touchSurface(func(s platform.TouchSurface) { s.HideMagnifier() })
 	}
@@ -964,6 +987,10 @@ func (rt *engine) longPress(t *touchPan) {
 		rt.pointerDown(x, y, 0, rt.mods, 2)
 		rt.pointerUp(0, 2, false)
 		t.swallow = true
+		// In a Selectable container the same finger goes on to extend it.
+		if sc := rt.selection.scope; sc != 0 && (sc == s.textScope || sc == s.id) {
+			t.selecting = true
+		}
 		rt.touchText.id = s.id
 		rt.showEditMenu(s)
 	default:
