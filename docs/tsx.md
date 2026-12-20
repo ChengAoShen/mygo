@@ -269,6 +269,29 @@ res, err := tsx.CallAsync[string](ctx, app, "loadGreeting", "World")
 val, err := tsx.Eval[int](app, "expr.ts", `const x: number = 21; x * 2`)
 ```
 
+### Sessions
+
+Each mounted view (`app.View`, `app.ViewFunc`) runs in a JavaScript runtime
+of its own, which closes with the view. `app.Start()` loads the entry module
+in a headless runtime that lives until `app.Close()`: its timers, async Go
+calls and `onEvent` handlers keep running with no window open. `Call`,
+`CallAsync` and `Eval` reach that headless runtime once it runs, also while
+views are mounted; without `Start`, they reach the first mounted view, or
+start the headless runtime when none is.
+
+Runtimes don't share module state. Keep what must outlive a panel in the
+started runtime, and share it with views through Go: a signal bound with
+`tsx.BindSignal`, events (`app.Emit` / `onEvent`, `emit` / `app.On`), or a Go
+function that calls into the started runtime with `tsx.Call`.
+
+```go
+app := tsx.New(tsx.Options{Entry: "main.ts"})
+if err := app.Start(); err != nil { // background logic, until app.Close()
+	log.Fatal(err)
+}
+panel := app.View("panel.tsx") // a runtime of its own, per mount
+```
+
 ## TypeScript Definitions (`.d.ts`)
 
 Install `@egoist/mygo-tsx-types` as a dev dependency for JSX, `"mygo/ui"`,

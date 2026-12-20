@@ -60,11 +60,11 @@ type cachedModule struct {
 type App struct {
 	opts Options
 
-	mu            sync.RWMutex
-	services      map[string]*boundService
-	serviceOrder  []string
-	funcs         map[string]*boundCallable
-	funcOrder     []string
+	mu             sync.RWMutex
+	services       map[string]*boundService
+	serviceOrder   []string
+	funcs          map[string]*boundCallable
+	funcOrder      []string
 	signals        map[string]*boundSignal
 	signalOrder    []string
 	components     map[string]*boundComponent
@@ -83,7 +83,9 @@ type App struct {
 	goModDirty bool
 
 	sessions  map[*session]struct{}
-	primary   *session // first active UI session or lazy headless session
+	primary   *session // the session Call, CallAsync and Eval reach (see ensureSession)
+	startMu   sync.Mutex
+	nextSeq   uint64
 	closed    chan struct{}
 	closeOnce sync.Once
 }
@@ -529,7 +531,11 @@ func formatRuntimeError(r *engine.Realm, err error) error {
 }
 
 // Start initializes a headless TypeScript/TSX runtime session (without opening
-// a UI window) and loads the entry module.
+// a UI window) and loads the entry module. The session runs its timers, async
+// Go calls and events until Close, and Call, CallAsync and Eval reach it, also
+// while views of the App are mounted: each view runs in a runtime of its own,
+// so its module state is not the started session's. Calling Start again while
+// that session runs returns at once.
 func (a *App) Start(entry ...string) error {
 	_, err := a.ensureHeadlessSession(entry...)
 	return err
@@ -555,6 +561,9 @@ func (a *App) Close() {
 	}
 }
 
+// ensureSession returns the session Call, CallAsync and Eval run in: the
+// headless session (started by Start, or by an earlier call), else the
+// earliest mounted view, else a new headless session.
 func (a *App) ensureSession() (*session, error) {
 	a.mu.RLock()
 	p := a.primary
@@ -565,34 +574,40 @@ func (a *App) ensureSession() (*session, error) {
 	return a.ensureHeadlessSession()
 }
 
+// ensureHeadlessSession returns the App's headless session, creating it and
+// loading the entry module if none runs. Mounted views don't count: a view's
+// runtime closes with it.
 func (a *App) ensureHeadlessSession(entry ...string) (*session, error) {
-	a.mu.Lock()
-	if a.primary != nil && !a.primary.isClosed() {
-		p := a.primary
-		a.mu.Unlock()
+	a.startMu.Lock()
+	defer a.startMu.Unlock()
+	a.mu.RLock()
+	p := a.primary
+	a.mu.RUnlock()
+	if p != nil && p.headless && !p.isClosed() {
 		return p, nil
 	}
-	a.mu.Unlock()
 
 	s, err := a.newSession(nil, true, false)
 	if err != nil {
 		return nil, err
 	}
 	entryPath := a.resolveEntryName(entry...)
-	if a.hasPrebuilt() {
-		if err := s.loadEntry(entryPath); err != nil {
-			err = formatRuntimeError(s.r, err)
-			s.close()
-			return nil, err
+	if !a.hasPrebuilt() {
+		if _, readErr := a.readSource(entryPath); readErr != nil {
+			return s, nil // no entry module: a session for Eval
 		}
-		return s, nil
 	}
-	if _, readErr := a.readSource(entryPath); readErr == nil {
-		if err := s.loadEntry(entryPath); err != nil {
-			err = formatRuntimeError(s.r, err)
-			s.close()
-			return nil, err
-		}
+	// The loop runs already: the module's timers and calls from Go wait for
+	// its evaluation.
+	s.headlessMu.Lock()
+	err = s.loadEntry(entryPath)
+	if err != nil {
+		err = formatRuntimeError(s.r, err)
+	}
+	s.headlessMu.Unlock()
+	if err != nil {
+		s.close()
+		return nil, err
 	}
 	return s, nil
 }
@@ -645,10 +660,7 @@ func CallAsync[T any](ctx context.Context, a *App, exportName string, args ...an
 	if err != nil {
 		return zero, err
 	}
-	if s.headless {
-		return callAsyncHeadless[T](ctx, s, exportName, args...)
-	}
-	return callAsyncUI[T](ctx, s, exportName, args...)
+	return callAsyncPosted[T](ctx, s, exportName, args...)
 }
 
 func promiseResult(v engine.Value) (engine.PromiseState, engine.Value, bool) {
@@ -658,43 +670,9 @@ func promiseResult(v engine.Value) (engine.PromiseState, engine.Value, bool) {
 	return v.AsObject().PromiseResult()
 }
 
-func callAsyncHeadless[T any](ctx context.Context, s *session, exportName string, args ...any) (T, error) {
-	var zero T
-	s.headlessMu.Lock()
-	defer s.headlessMu.Unlock()
-
-	v, err := s.callExport(exportName, args...)
-	if err != nil {
-		return zero, err
-	}
-	return awaitHeadlessValue[T](ctx, s, v)
-}
-
-func awaitHeadlessValue[T any](ctx context.Context, s *session, v engine.Value) (T, error) {
-	var zero T
-	for {
-		state, res, isProm := promiseResult(v)
-		if !isProm {
-			return jsToGoTyped[T](s.r, v)
-		}
-		switch state {
-		case engine.PromiseFulfilled:
-			return jsToGoTyped[T](s.r, res)
-		case engine.PromiseRejected:
-			return zero, fmt.Errorf("tsx: promise rejected: %s", valueToString(s.r, res))
-		}
-		select {
-		case fn := <-s.postCh:
-			fn()
-		case <-ctx.Done():
-			return zero, ctx.Err()
-		case <-s.ctx.Done():
-			return zero, errors.New("tsx: runtime closed while awaiting promise")
-		}
-	}
-}
-
-func callAsyncUI[T any](ctx context.Context, s *session, exportName string, args ...any) (T, error) {
+// callAsyncPosted calls the export on the session's loop (the main thread for
+// a view, the headless loop otherwise) and waits for its Promise to settle.
+func callAsyncPosted[T any](ctx context.Context, s *session, exportName string, args ...any) (T, error) {
 	var zero T
 	type result struct {
 		val T
@@ -1102,9 +1080,14 @@ type session struct {
 	rafs      map[int]*ui.FrameLoop
 	nextRafID int
 
-	// Synchronization for headless mode
+	seq uint64 // creation order, to pick the next primary
+
+	// Headless mode: headlessMu serializes everything that touches the realm
+	// (calls from Go and the loop); the loop runs what post queues.
 	headlessMu sync.Mutex
-	postCh     chan func()
+	queueMu    sync.Mutex
+	queue      []func()
+	wake       chan struct{}
 
 	closedMu sync.Mutex
 	closed   bool
@@ -1130,7 +1113,7 @@ func (a *App) newSession(uiCtx *ui.Context, headless, inWindow bool) (*session, 
 		rafs:      make(map[int]*ui.FrameLoop),
 	}
 	if headless {
-		s.postCh = make(chan func(), 64)
+		s.wake = make(chan struct{}, 1)
 	}
 
 	// Dynamic import() support (works for both prebuilt bytecode bundles and dev source!)
@@ -1173,12 +1156,48 @@ func (a *App) newSession(uiCtx *ui.Context, headless, inWindow bool) (*session, 
 	s.installGoModule()
 
 	a.mu.Lock()
+	a.nextSeq++
+	s.seq = a.nextSeq
 	a.sessions[s] = struct{}{}
-	if a.primary == nil || a.primary.isClosed() || (!headless && a.primary.headless) {
+	// A headless session takes over from views: it lives until Close, while
+	// a view's session closes with the view.
+	if a.primary == nil || a.primary.isClosed() || (headless && !a.primary.headless) {
 		a.primary = s
 	}
 	a.mu.Unlock()
+	if headless {
+		go s.runLoop()
+	}
 	return s, nil
+}
+
+// runLoop is a headless session's event loop: it runs the timers, async Go
+// results and events that post queues, one at a time, until the session
+// closes.
+func (s *session) runLoop() {
+	for {
+		select {
+		case <-s.wake:
+		case <-s.ctx.Done():
+			return
+		}
+		for {
+			s.queueMu.Lock()
+			q := s.queue
+			s.queue = nil
+			s.queueMu.Unlock()
+			if len(q) == 0 {
+				break
+			}
+			for _, fn := range q {
+				s.headlessMu.Lock()
+				if !s.isClosed() {
+					fn()
+				}
+				s.headlessMu.Unlock()
+			}
+		}
+	}
 }
 
 func (s *session) loadEntry(entryPath string) error {
@@ -1249,12 +1268,33 @@ func (s *session) close() {
 	clear(s.listeners)
 	s.evMu.Unlock()
 
-	s.app.mu.Lock()
-	delete(s.app.sessions, s)
-	if s.app.primary == s {
-		s.app.primary = nil
+	s.queueMu.Lock()
+	s.queue = nil
+	s.queueMu.Unlock()
+
+	a := s.app
+	a.mu.Lock()
+	delete(a.sessions, s)
+	if a.primary == s {
+		a.primary = a.nextPrimaryLocked()
 	}
-	s.app.mu.Unlock()
+	a.mu.Unlock()
+}
+
+// nextPrimaryLocked picks the session that takes over when the primary one
+// closes: the earliest headless session still running, else the earliest
+// view. a.mu must be held.
+func (a *App) nextPrimaryLocked() *session {
+	var best *session
+	for c := range a.sessions {
+		if c.isClosed() {
+			continue
+		}
+		if best == nil || (c.headless && !best.headless) || (c.headless == best.headless && c.seq < best.seq) {
+			best = c
+		}
+	}
+	return best
 }
 
 func (s *session) post(fn func()) {
@@ -1270,9 +1310,14 @@ func (s *session) post(fn func()) {
 		return
 	}
 	if s.headless {
+		// Queue without blocking: post runs on any goroutine, the loop's
+		// own included.
+		s.queueMu.Lock()
+		s.queue = append(s.queue, fn)
+		s.queueMu.Unlock()
 		select {
-		case s.postCh <- fn:
-		case <-s.ctx.Done():
+		case s.wake <- struct{}{}:
+		default:
 		}
 		return
 	}

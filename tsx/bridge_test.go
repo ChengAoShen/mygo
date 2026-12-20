@@ -183,13 +183,7 @@ export function getLastEvent(): string {
 	unsub := app.On("pong", func(payload any) { pongCh <- payload })
 	defer unsub()
 
-	app.Emit("ping", "hello")
-	// Drain posted event in headless mode
-	s, _ := app.ensureSession()
-	fn := wait.For(t, "posted ping event", s.postCh)
-	s.headlessMu.Lock()
-	fn()
-	s.headlessMu.Unlock()
+	app.Emit("ping", "hello") // the headless session's loop delivers it
 	if p := wait.For(t, "pong event from TS", pongCh); p != "got:hello" {
 		t.Fatalf("pong payload = %v, want got:hello", p)
 	}
