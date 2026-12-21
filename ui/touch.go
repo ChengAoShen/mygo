@@ -868,6 +868,20 @@ func (rt *engine) touchStep(now time.Time) {
 				rt.animating = true
 			}
 		}
+		if t.selecting {
+			// A finger extending a selection near a scroll view's edge
+			// scrolls it, as the mouse does (scrollTextSelection), and
+			// the selection follows to the text that came under it.
+			if rt.selection.scope == 0 {
+				// What it chose went, as its paragraph did.
+				t.selecting = false
+			} else {
+				rt.moveTextSelection(t.lx, t.ly)
+				if s := rt.states[rt.selection.caret.id]; s != nil {
+					rt.scrollSelectingNear(s, t.lx, t.ly)
+				}
+			}
+		}
 	}
 	dt := float32(now.Sub(rt.bounceAt).Seconds())
 	rt.bounceAt = now
@@ -984,13 +998,17 @@ func (rt *engine) longPress(t *touchPan) {
 		rt.cancelPress()
 		// As the second press of two on it, whatever it was pressed before.
 		rt.lastPress.prev, rt.lastPress.base = s.id, 0
+		// The press chose a word of a Selectable container's text if it
+		// started dragging a selection (pressTextSelection); a selection
+		// from before, where the press chose nothing, is not extended.
+		rt.selection.dragging = false
 		rt.pointerDown(x, y, 0, rt.mods, 2)
+		sc := rt.selection.scope
+		chose := rt.selection.dragging && sc != 0 && (sc == s.textScope || sc == s.id)
 		rt.pointerUp(0, 2, false)
 		t.swallow = true
 		// In a Selectable container the same finger goes on to extend it.
-		if sc := rt.selection.scope; sc != 0 && (sc == s.textScope || sc == s.id) {
-			t.selecting = true
-		}
+		t.selecting = chose
 		rt.touchText.id = s.id
 		rt.showEditMenu(s)
 	default:

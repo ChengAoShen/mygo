@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -246,5 +248,112 @@ func TestMouseContainerSelectionHasNoHandles(t *testing.T) {
 	tt.Frame()
 	if _, _, _, _, ok := tt.rt.containerHandles(); ok {
 		t.Error("a mouse's selection has handles")
+	}
+}
+
+// manyLines is a Selectable container of lines taller than the window,
+// in a scroll view.
+func manyLines(c *context, s *ScrollState) {
+	coreScroll(c).Fill().TrackScroll(s).Children(func() {
+		coreColumn(c).Selectable().Padding(12).Gap(8).Children(func() {
+			for i := range 30 {
+				coreText(c, fmt.Sprintf("Line %02d here", i))
+			}
+		})
+	})
+}
+
+// A finger extending a container's selection near the bottom of its
+// scroll view scrolls it, as the mouse does, and the selection follows to
+// the lines that come under it.
+func TestTouchSelectingScrollsNearEdge(t *testing.T) {
+	var s ScrollState
+	tt := coreNewTester(func(c *context) { manyLines(c, &s) }, 300, 200)
+	tt.Frame()
+	tt.Frame()
+	holdWord(t, tt, "Line 01 here", 1)
+	if !tt.rt.touch.selecting {
+		t.Fatal("not selecting after the hold")
+	}
+	tt.FingerMove(60, 195)
+	for range 40 {
+		tt.Advance(16 * time.Millisecond)
+		tt.Frame()
+	}
+	if s.Y <= 0 {
+		t.Fatalf("held near the bottom edge: scrolled to %v", s.Y)
+	}
+	tt.FingerUp(60, 195)
+	tt.Frame()
+	tt.Key(Cmd, KeyC)
+	got := tt.Clipboard()
+	if !strings.HasPrefix(got, "Line 01 here\nLine 02") || strings.Count(got, "\n") < 8 {
+		t.Errorf("selected while scrolling: %q", got)
+	}
+}
+
+// A long press that chooses nothing (on an Unselectable text in the
+// container) does not take up the container's selection from before.
+func TestTouchHoldExtendsOnlyItsOwnSelection(t *testing.T) {
+	tt := coreNewTester(func(c *context) {
+		coreColumn(c).Selectable().Padding(12).Gap(8).Children(func() {
+			coreText(c, "Alpha beta")
+			coreBox(c).Unselectable().Height(120).Shrink(0).Children(func() {
+				coreText(c, "Fixed label")
+			})
+			coreText(c, "Gamma delta")
+		})
+	}, 300, 250)
+	tt.Frame()
+	tt.Frame()
+	x, y := selectableAt(t, tt, "Alpha beta", 0)
+	tt.Press(x, y)
+	x, y = selectableAt(t, tt, "Alpha beta", 5)
+	tt.Move(x, y)
+	tt.Release(x, y)
+	tt.Frame()
+	if tt.rt.selection.scope == 0 {
+		t.Fatal("no selection from the mouse")
+	}
+	// The Unselectable box sits between the two paragraphs.
+	_, y0 := selectableAt(t, tt, "Alpha beta", 0)
+	_, y1 := selectableAt(t, tt, "Gamma delta", 0)
+	ly := (y0 + y1) / 2
+	tt.FingerDown(30, ly)
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	if tt.rt.touch.selecting {
+		t.Error("a hold that chose nothing extends the selection from before")
+	}
+	tt.FingerUp(30, ly)
+	tt.Frame()
+}
+
+// A mouse's selection in a container where a finger chose before has no
+// handles: they are a finger's.
+func TestMouseSelectionAfterTouchHasNoHandles(t *testing.T) {
+	tt := coreNewTester(func(c *context) {
+		coreColumn(c).Selectable().Padding(12).Gap(8).Children(func() {
+			coreText(c, "Alpha beta")
+			coreText(c, "Gamma delta")
+		})
+	}, 300, 150)
+	tt.Frame()
+	tt.Frame()
+	holdWord(t, tt, "Alpha beta", 7)
+	x, y := selectableAt(t, tt, "Alpha beta", 7)
+	tt.FingerUp(x, y)
+	tt.Frame()
+	if _, _, _, _, ok := tt.rt.containerHandles(); !ok {
+		t.Fatal("no handles for the finger's selection")
+	}
+	x, y = selectableAt(t, tt, "Alpha beta", 0)
+	tt.Press(x, y)
+	x, y = selectableAt(t, tt, "Gamma delta", 5)
+	tt.Move(x, y)
+	tt.Release(x, y)
+	tt.Frame()
+	if _, _, _, _, ok := tt.rt.containerHandles(); ok {
+		t.Error("the mouse's selection has the finger's handles")
 	}
 }

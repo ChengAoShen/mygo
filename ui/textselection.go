@@ -266,13 +266,19 @@ func (rt *engine) scrollTextSelection() {
 	if !rt.selection.dragging || rt.pressed == nil {
 		return
 	}
+	rt.scrollSelectingNear(rt.pressed, rt.pointerX, rt.pointerY)
+}
+
+// scrollSelectingNear scrolls the scroll container around from, the text
+// a selection is dragged in, while px, py is near its top or bottom edge.
+func (rt *engine) scrollSelectingNear(from *state, px, py float32) {
 	const edge = 32
-	for s := rt.pressed; s != nil; s = rt.states[s.parent] {
+	for s := from; s != nil; s = rt.states[s.parent] {
 		if s.flags&flagScrollY == 0 {
 			continue
 		}
 		var dy float32
-		_, y := s.local(rt.pointerX, rt.pointerY)
+		_, y := s.local(px, py)
 		switch top, bottom := y, s.h-y; {
 		case top < edge:
 			dy = -min(edge-top, edge) / 2
@@ -329,6 +335,11 @@ func (rt *engine) pressTextSelection(s *state, x, y float32, mods Modifiers, cli
 		t.anchor, t.caret = textPoint{p.id, a}, textPoint{p.id, b}
 	}
 	t.start = [2]textPoint{t.anchor, t.caret}
+	if !rt.lastPointerTouch {
+		// A mouse's or a trackpad's selection has no handles, though a
+		// finger chose in the container before.
+		rt.touchText.id = 0
+	}
 	// A press in padding starts in the nearest paragraph, which keeps the
 	// focus and pointer capture until the release.
 	s.pressed = false
@@ -342,6 +353,10 @@ func (rt *engine) pressTextSelection(s *state, x, y float32, mods Modifiers, cli
 
 func (rt *engine) moveTextSelection(x, y float32) {
 	t := &rt.selection
+	if t.scope == 0 {
+		// Nothing to extend: scope 0 would find the texts of no container.
+		return
+	}
 	p := rt.textSelectionAt(t.scope, x, y)
 	if p.id == 0 {
 		return
