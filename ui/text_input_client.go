@@ -84,7 +84,12 @@ type textInputAdapter struct {
 	id uint64
 }
 
-func (a *textInputAdapter) client() (TextInputClient, *state) {
+func (a *textInputAdapter) client() (TextInputClient, *state) { return a.clientOf(false) }
+
+// clientOf is client, and with readOnly a read-only input's too, whose
+// selection the touch handles drag as an editable one's, though input
+// methods never see it.
+func (a *textInputAdapter) clientOf(readOnly bool) (TextInputClient, *state) {
 	// A non-key window can still receive text from system panels such as
 	// macOS's Character Viewer (Emoji & Symbols) while its view remains first
 	// responder, so do not require windowFocus() here.
@@ -92,65 +97,10 @@ func (a *textInputAdapter) client() (TextInputClient, *state) {
 		return nil, nil
 	}
 	s := a.rt.states[a.id]
-	if s == nil || s.textAdapter != a || s.textClient == nil || s.flags&flagDisabled != 0 || (s.editor != nil && s.editor.readOnly) {
+	if s == nil || s.textAdapter != a || s.textClient == nil || s.flags&flagDisabled != 0 || !readOnly && s.editor != nil && s.editor.readOnly {
 		return nil, nil
 	}
 	return s.textClient, s
-}
-
-// handleClient is client for the touch handles: a read-only input's too,
-// whose selection a finger drags as it does an editable one's, though the
-// input methods (client) never see it.
-func (a *textInputAdapter) handleClient() (TextInputClient, *state) {
-	if a.rt.textInputClosed || a.rt.focused != a.id {
-		return nil, nil
-	}
-	s := a.rt.states[a.id]
-	if s == nil || s.textAdapter != a || s.textClient == nil || s.flags&flagDisabled != 0 {
-		return nil, nil
-	}
-	return s.textClient, s
-}
-
-// handleSelection, handleBounds, handleIndex and setHandleSelection are
-// Selection, BoundsForRange, IndexForPoint and SetTextSelection through
-// handleClient.
-func (a *textInputAdapter) handleSelection() platform.TextRange {
-	if c, _ := a.handleClient(); c != nil {
-		return platform.NormalizeTextRange(c.Selection().Range)
-	}
-	return platform.TextRange{}
-}
-
-func (a *textInputAdapter) handleBounds(r platform.TextRange) (platform.RectF, bool) {
-	c, s := a.handleClient()
-	if c == nil {
-		return platform.RectF{}, false
-	}
-	b, _, ok := c.BoundsForRange(r)
-	b = transformRect(s.world, Rect{X: s.x + b.X, Y: s.y + b.Y, W: b.W, H: b.H})
-	return a.rt.toWindow(platform.RectF{X: float64(b.X), Y: float64(b.Y), W: float64(b.W), H: float64(b.H)}), ok
-}
-
-func (a *textInputAdapter) handleIndex(x, y float64) (int, bool) {
-	c, s := a.handleClient()
-	if c == nil {
-		return 0, false
-	}
-	if _, ok := s.world.Inverse(); !ok {
-		return 0, false
-	}
-	z := a.rt.zoomFactor()
-	lx, ly := s.local(float32(x)/z, float32(y)/z)
-	return c.IndexForPoint(Point{lx, ly})
-}
-
-func (a *textInputAdapter) setHandleSelection(r platform.TextRange) {
-	c, _ := a.handleClient()
-	if set, ok := c.(TextInputSelectionSetter); ok && c != nil {
-		set.SetTextSelection(platform.NormalizeTextRange(r))
-		a.changed()
-	}
 }
 
 func (a *textInputAdapter) release() {
@@ -166,8 +116,12 @@ func (a *textInputAdapter) TextForRange(r platform.TextRange) (string, platform.
 	}
 	return "", platform.TextRange{}
 }
-func (a *textInputAdapter) Selection() platform.TextSelection {
-	if c, _ := a.client(); c != nil {
+func (a *textInputAdapter) Selection() platform.TextSelection { return a.selection(false) }
+
+// selection, bounds, index and setSelection are Selection,
+// BoundsForRange, IndexForPoint and SetTextSelection through clientOf.
+func (a *textInputAdapter) selection(readOnly bool) platform.TextSelection {
+	if c, _ := a.clientOf(readOnly); c != nil {
 		s := c.Selection()
 		s.Range = platform.NormalizeTextRange(s.Range)
 		return s
@@ -202,7 +156,11 @@ func (a *textInputAdapter) UnmarkText() {
 	}
 }
 func (a *textInputAdapter) BoundsForRange(r platform.TextRange) (platform.RectF, platform.TextRange, bool) {
-	if c, s := a.client(); c != nil {
+	return a.bounds(r, false)
+}
+
+func (a *textInputAdapter) bounds(r platform.TextRange, readOnly bool) (platform.RectF, platform.TextRange, bool) {
+	if c, s := a.clientOf(readOnly); c != nil {
 		b, actual, ok := c.BoundsForRange(r)
 		b = transformRect(s.world, Rect{X: s.x + b.X, Y: s.y + b.Y, W: b.W, H: b.H})
 		// In the window's DIPs, as input methods take it.
@@ -210,8 +168,10 @@ func (a *textInputAdapter) BoundsForRange(r platform.TextRange) (platform.RectF,
 	}
 	return platform.RectF{}, platform.TextRange{}, false
 }
-func (a *textInputAdapter) IndexForPoint(x, y float64) (int, bool) {
-	if c, s := a.client(); c != nil {
+func (a *textInputAdapter) IndexForPoint(x, y float64) (int, bool) { return a.index(x, y, false) }
+
+func (a *textInputAdapter) index(x, y float64, readOnly bool) (int, bool) {
+	if c, s := a.clientOf(readOnly); c != nil {
 		if _, ok := s.world.Inverse(); !ok {
 			return 0, false
 		}
@@ -224,8 +184,10 @@ func (a *textInputAdapter) IndexForPoint(x, y float64) (int, bool) {
 
 // SetTextSelection moves the selection of a client that can, as an
 // on-screen keyboard's cursor does (platform.TextSelectionSetter).
-func (a *textInputAdapter) SetTextSelection(r platform.TextRange) {
-	c, _ := a.client()
+func (a *textInputAdapter) SetTextSelection(r platform.TextRange) { a.setSelection(r, false) }
+
+func (a *textInputAdapter) setSelection(r platform.TextRange, readOnly bool) {
+	c, _ := a.clientOf(readOnly)
 	if c == nil {
 		return
 	}

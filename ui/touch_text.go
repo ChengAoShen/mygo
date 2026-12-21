@@ -55,13 +55,17 @@ func (rt *engine) handles() (a *textInputAdapter, start, end platform.RectF, sel
 		return nil, start, end, sel, false
 	}
 	a = s.textAdapter
-	// Through handleClient: a read-only input's selection has handles too.
-	sel = a.handleSelection()
-	var got bool
-	if start, got = a.handleBounds(platform.TextRange{Start: sel.Start, End: sel.Start}); !got {
+	// A read-only input's selection has handles too, but its caret has
+	// none: there is nothing to type where it is.
+	sel = a.selection(true).Range
+	if sel.Start == sel.End && s.editor != nil && s.editor.readOnly {
 		return nil, start, end, sel, false
 	}
-	if end, got = a.handleBounds(platform.TextRange{Start: sel.End, End: sel.End}); !got {
+	var got bool
+	if start, _, got = a.bounds(platform.TextRange{Start: sel.Start, End: sel.Start}, true); !got {
+		return nil, start, end, sel, false
+	}
+	if end, _, got = a.bounds(platform.TextRange{Start: sel.End, End: sel.End}, true); !got {
 		return nil, start, end, sel, false
 	}
 	// Hidden as what holds the text scrolled it away.
@@ -96,24 +100,36 @@ func (rt *engine) containerHandles() (start, end platform.RectF, showStart, show
 		ed := s.editor
 		x, y, h := ed.layout.Caret(min(p.at, ed.buf.n))
 		r := transformRect(s.world, Rect{s.x + ed.originX + x, s.y + ed.originY + y, 0, h})
-		mid := r.Y + r.H/2
-		shown := s.vw > 0 && s.vh > 0 && mid >= s.vy-1 && mid <= s.vy+s.vh+1
-		return rt.toWindow(platform.RectF{X: float64(r.X), Y: float64(r.Y), W: float64(r.W), H: float64(r.H)}), shown
+		w := rt.toWindow(platform.RectF{X: float64(r.X), Y: float64(r.Y), W: float64(r.W), H: float64(r.H)})
+		return w, rt.endShows(s, w)
 	}
 	start, showStart = place(a)
 	end, showEnd = place(b)
 	return start, end, showStart, showEnd, showStart || showEnd
 }
 
+// endShows reports whether the end of a selection at r, in the window,
+// shows in s, the element whose text it is in: an end scrolled or clipped
+// out of what holds it, up, down or to a side, has no handle.
+func (rt *engine) endShows(s *state, r platform.RectF) bool {
+	if s.vw <= 0 || s.vh <= 0 {
+		return false
+	}
+	v := rt.toWindow(platform.RectF{X: float64(s.vx), Y: float64(s.vy), W: float64(s.vw), H: float64(s.vh)})
+	mid := r.Y + r.H/2
+	return r.X >= v.X-1 && r.X <= v.X+v.W+1 && mid >= v.Y-1 && mid <= v.Y+v.H+1
+}
+
 // selectionHandles returns the handles that show: the focused input's, or
 // else a Selectable container's (containerHandles), whose selection is never
-// a caret alone.
-func (rt *engine) selectionHandles() (start, end platform.RectF, sel platform.TextRange, showStart, showEnd, ok bool) {
-	if _, start, end, sel, ok = rt.handles(); ok {
-		return start, end, sel, true, true, true
+// a caret alone. caret says the input's selection is a caret.
+func (rt *engine) selectionHandles() (start, end platform.RectF, caret, showStart, showEnd, ok bool) {
+	if _, start, end, sel, got := rt.handles(); got {
+		s := rt.states[rt.touchText.id]
+		return start, end, sel.Start == sel.End, rt.endShows(s, start), rt.endShows(s, end), true
 	}
 	start, end, showStart, showEnd, ok = rt.containerHandles()
-	return start, end, platform.TextRange{Start: 0, End: 1}, showStart, showEnd, ok
+	return start, end, false, showStart, showEnd, ok
 }
 
 // caretHandles reports whether a caret, with nothing selected, has a handle:
@@ -125,14 +141,14 @@ func (rt *engine) caretHandle(now time.Time) bool {
 
 // paintHandles draws the selection's handles over what the window shows.
 func (rt *engine) paintHandles(p *Painter) {
-	a, b, sel, showA, showB, ok := rt.selectionHandles()
+	a, b, caret, showA, showB, ok := rt.selectionHandles()
 	if !ok {
 		return
 	}
 	color := p.Theme().Accent
 	cupertino := runtime.GOOS == "ios" || overscrollKind == overscrollBounce
-	if sel.Start == sel.End {
-		if rt.caretHandle(p.Now()) || rt.touchText.held == handleCaret {
+	if caret {
+		if showB && (rt.caretHandle(p.Now()) || rt.touchText.held == handleCaret) {
 			drawTeardrop(p, float32(b.X), float32(b.Y+b.H), color, 0)
 			p.After(time.Second)
 		}
@@ -183,7 +199,7 @@ func drawTeardrop(p *Painter, x, y float32, c Color, lean float32) {
 
 // handleAt returns the handle a finger going down at x, y takes.
 func (rt *engine) handleAt(x, y float32) int {
-	a, b, sel, showA, showB, ok := rt.selectionHandles()
+	a, b, caret, showA, showB, ok := rt.selectionHandles()
 	if !ok {
 		return handleNone
 	}
@@ -191,8 +207,8 @@ func (rt *engine) handleAt(x, y float32) int {
 		dx, dy := float64(x)-px, float64(y)-py
 		return dx*dx+dy*dy < handleReach*handleReach
 	}
-	if sel.Start == sel.End {
-		if rt.caretHandle(rt.now()) && near(b.X, b.Y+b.H+9) {
+	if caret {
+		if showB && rt.caretHandle(rt.now()) && near(b.X, b.Y+b.H+9) {
 			return handleCaret
 		}
 		return handleNone
@@ -217,7 +233,7 @@ func (rt *engine) dragHandle(x, y float32) {
 	t := &rt.touchText
 	// The line above the finger, which hides what is under it.
 	wx, wy := rt.windowPoint(x, y)
-	i, found := a.handleIndex(wx, wy-12)
+	i, found := a.index(wx, wy-12, true)
 	if !found {
 		return
 	}
@@ -237,7 +253,7 @@ func (rt *engine) dragHandle(x, y float32) {
 		to.End = i
 	}
 	if to != sel {
-		a.setHandleSelection(to)
+		a.setSelection(to, true)
 		rt.haptic("selection")
 	}
 	rt.touchSurface(func(s platform.TouchSurface) { s.ShowMagnifier(wx, wy) })
@@ -258,13 +274,32 @@ func (rt *engine) dragContainerHandle(x, y float32) {
 	if p.id == 0 {
 		return
 	}
+	// Short of the other end by a rune, as dragHandle stops, so that
+	// something stays chosen.
 	fixed := a
 	if t.held == handleStart {
 		fixed = b
 		if rt.compareTextPoints(p, b) >= 0 {
-			return
+			p = textPoint{b.id, b.at - 1}
+			if b.at == 0 {
+				// The end of the paragraph before.
+				p = textPoint{}
+				if s := rt.neighboringText(b, -1); s != nil {
+					p = textPoint{s.id, s.editor.buf.n}
+				}
+			}
 		}
 	} else if rt.compareTextPoints(p, a) <= 0 {
+		p = textPoint{a.id, a.at + 1}
+		if s := rt.states[a.id]; s == nil || a.at >= s.editor.buf.n {
+			// The start of the paragraph after.
+			p = textPoint{}
+			if s := rt.neighboringText(a, 1); s != nil {
+				p = textPoint{s.id, 0}
+			}
+		}
+	}
+	if p.id == 0 {
 		return
 	}
 	sel := &rt.selection
@@ -313,12 +348,23 @@ func (rt *engine) showEditMenu(s *state) {
 		return
 	}
 	var x, y float64
-	if a, b, _, _, _, ok := rt.selectionHandles(); ok {
+	a, b, _, showA, showB, ok := rt.selectionHandles()
+	switch {
+	case ok && showA && showB:
 		x, y = (a.X+b.X)/2, a.Y
-	} else {
+	case ok && showA:
+		x, y = a.X, a.Y
+	case ok && showB:
+		// The start scrolled away: over the end's line.
+		x, y = b.X, b.Y
+	default:
 		r := transformRect(s.world, Rect{s.x, s.y, s.w, s.h})
 		w := rt.toWindow(platform.RectF{X: float64(r.X + r.W/2), Y: float64(r.Y)})
 		x, y = w.X, w.Y
+	}
+	// In the window, which the system's menu points into.
+	if ww, wh, _ := rt.host.size(); ww > 0 && wh > 0 {
+		x, y = min(max(x, 0), float64(ww)), min(max(y, 0), float64(wh))
 	}
 	rt.touchSurface(func(ts platform.TouchSurface) {
 		ts.ShowEditMenu(x, y, actions)

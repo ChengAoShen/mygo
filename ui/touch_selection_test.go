@@ -357,3 +357,161 @@ func TestMouseSelectionAfterTouchHasNoHandles(t *testing.T) {
 		t.Error("the mouse's selection has the finger's handles")
 	}
 }
+
+// placedMenu is a touch screen's system that notes where its edit menu
+// shows.
+type placedMenu struct {
+	menuSurface
+	x, y float64
+}
+
+func (m *placedMenu) ShowEditMenu(x, y float64, actions []string) {
+	m.x, m.y = x, y
+	m.menuSurface.ShowEditMenu(x, y, actions)
+}
+
+// The edit menu over a container's selection whose start scrolled away
+// shows over the end that shows, in the window.
+func TestTouchEditMenuByShownEnd(t *testing.T) {
+	defer func(k overscroll) { overscrollKind = k }(overscrollKind)
+	overscrollKind = overscrollBounce
+	var s ScrollState
+	m := &placedMenu{}
+	tt := coreNewTester(func(c *context) { manyLines(c, &s) }, 300, 200)
+	tt.h.touch = m
+	tt.Frame()
+	tt.Frame()
+	holdWord(t, tt, "Line 01 here", 1)
+	x, y := selectableAt(t, tt, "Line 05 here", 4)
+	tt.FingerMove(x, y)
+	tt.Frame()
+	tt.FingerUp(x, y)
+	tt.Frame()
+	s.Y = 80
+	tt.Frame()
+	tt.Frame()
+	start, end, showStart, showEnd, ok := tt.rt.containerHandles()
+	if !ok || showStart || !showEnd {
+		t.Fatalf("scrolled: handles %v, start shows %v, end shows %v", ok, showStart, showEnd)
+	}
+	if start.Y >= 0 {
+		t.Fatalf("the start did not scroll away: %v", start.Y)
+	}
+	tt.rt.showEditMenu(tt.rt.states[tt.rt.touchText.id])
+	if !m.shows {
+		t.Fatal("no menu")
+	}
+	if m.y != end.Y || m.x != end.X {
+		t.Errorf("the menu at %v,%v, want over the end at %v,%v", m.x, m.y, end.X, end.Y)
+	}
+}
+
+// The end handle of a container's selection dragged before its start
+// stops a rune short of it, as an input's does.
+func TestTouchContainerHandleStopsShort(t *testing.T) {
+	defer func(k overscroll) { overscrollKind = k }(overscrollKind)
+	overscrollKind = overscrollBounce
+	tt := coreNewTester(func(c *context) {
+		coreColumn(c).Selectable().Padding(12).Gap(8).Children(func() {
+			coreText(c, "Alpha beta")
+			coreText(c, "Gamma delta")
+		})
+	}, 300, 150)
+	tt.Frame()
+	tt.Frame()
+	holdWord(t, tt, "Gamma delta", 8)
+	x, y := selectableAt(t, tt, "Gamma delta", 8)
+	tt.FingerUp(x, y)
+	tt.Frame()
+	_, end, _, _, ok := tt.rt.containerHandles()
+	if !ok {
+		t.Fatal("no handles")
+	}
+	tt.FingerDown(float32(end.X), float32(end.Y+end.H))
+	if tt.rt.touchText.held != handleEnd {
+		t.Fatalf("near the end handle, it holds %d", tt.rt.touchText.held)
+	}
+	tx, ty := selectableAt(t, tt, "Alpha beta", 2)
+	tt.FingerMove(tx, ty+12)
+	tt.Frame()
+	tt.FingerUp(tx, ty+12)
+	tt.Frame()
+	tt.Key(Cmd, KeyC)
+	if got := tt.Clipboard(); got != "d" {
+		t.Errorf("the end dragged before the start: chose %q, want %q", got, "d")
+	}
+	// The start handle, dragged past the end, stops a rune short of it.
+	holdWord(t, tt, "Gamma delta", 1)
+	x, y = selectableAt(t, tt, "Gamma delta", 1)
+	tt.FingerUp(x, y)
+	tt.Frame()
+	start, _, _, _, _ := tt.rt.containerHandles()
+	tt.FingerDown(float32(start.X), float32(start.Y))
+	if tt.rt.touchText.held != handleStart {
+		t.Fatalf("near the start handle, it holds %d", tt.rt.touchText.held)
+	}
+	tx, ty = selectableAt(t, tt, "Gamma delta", 11)
+	tt.FingerMove(tx+20, ty+12)
+	tt.Frame()
+	tt.FingerUp(tx+20, ty+12)
+	tt.Frame()
+	tt.Key(Cmd, KeyC)
+	if got := tt.Clipboard(); got != "a" {
+		t.Errorf("the start dragged past the end: chose %q, want %q", got, "a")
+	}
+}
+
+// A tap on a read-only input leaves a caret with no handle, which an
+// editable input's has on Android.
+func TestTouchReadOnlyCaretHasNoHandle(t *testing.T) {
+	defer func(k overscroll) { overscrollKind = k }(overscrollKind)
+	overscrollKind = overscrollStretch
+	for _, readOnly := range []bool{false, true} {
+		v := "hello big world"
+		tt := coreNewTester(func(c *context) {
+			coreTextArea(c, &v).ReadOnly(readOnly).Fill()
+		}, 300, 120)
+		tt.Frame()
+		tt.Frame()
+		tt.FingerDown(30, 12)
+		tt.FingerUp(30, 12)
+		tt.Frame()
+		_, _, _, sel, ok := tt.rt.handles()
+		if ok && sel.Start != sel.End {
+			t.Fatalf("read-only %v: a tap selected %v", readOnly, sel)
+		}
+		if ok == readOnly {
+			t.Errorf("read-only %v: the caret has a handle: %v", readOnly, ok)
+		}
+	}
+}
+
+// A handle whose end is clipped to a side, out of what holds the text,
+// does not show.
+func TestTouchContainerHandleClippedSideways(t *testing.T) {
+	tt := coreNewTester(func(c *context) {
+		coreBox(c).Width(120).Clip().Children(func() {
+			coreColumn(c).Selectable().Padding(12).Children(func() {
+				coreText(c, "Alpha beta gamma delta epsilon zeta").NoWrap()
+			})
+		})
+	}, 300, 150)
+	tt.Frame()
+	tt.Frame()
+	holdWord(t, tt, "Alpha beta gamma delta epsilon zeta", 1)
+	x, y := selectableAt(t, tt, "Alpha beta gamma delta epsilon zeta", 1)
+	tt.FingerUp(x, y)
+	tt.Frame()
+	tt.Key(Cmd, KeyA)
+	tt.Frame()
+	_, end, showStart, showEnd, ok := tt.rt.containerHandles()
+	if !ok || !showStart {
+		t.Fatalf("handles %v, start shows %v", ok, showStart)
+	}
+	if end.X <= 120 {
+		t.Fatalf("the end is not clipped: at %v", end.X)
+	}
+	if showEnd {
+		t.Error("the end clipped to the side shows its handle")
+	}
+}
