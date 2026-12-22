@@ -74,11 +74,15 @@ func (f *fingers) touchSurface(fn func(platform.TouchSurface)) {
 
 // textClient returns the input method's client of the focused text
 // input, nil without one or for a password, whose selection shows no
-// handles.
+// handles. A read-only input has none for input methods, but its
+// selection has handles too.
 func (f *fingers) textClient() platform.TextInputClient {
 	ed := f.e.editor()
 	if ed == nil {
 		return nil
+	}
+	if te, ok := ed.(*textEdit); ok && te.readOnly && !te.password {
+		return contentClient{te.client()}
 	}
 	if a, ok := ed.inputState().Client.(*clientEditor); ok {
 		return contentClient{a}
@@ -107,6 +111,10 @@ func (f *fingers) handles() (c platform.TextInputClient, start, end platform.Rec
 		return nil, start, end, sel, false
 	}
 	sel = c.Selection().Range
+	if te, _ := e.editor().(*textEdit); sel.Start == sel.End && te != nil && te.readOnly {
+		// Nothing is typed at a read-only input's caret.
+		return nil, start, end, sel, false
+	}
 	var got bool
 	if start, _, got = c.BoundsForRange(platform.TextRange{Start: sel.Start, End: sel.Start}); !got {
 		return nil, start, end, sel, false
