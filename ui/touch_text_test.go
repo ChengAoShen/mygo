@@ -311,6 +311,10 @@ func TestTouchHoldExtendsSelection(t *testing.T) {
 	if y, _ := scrollOf(tt, sv); y != 0 {
 		t.Errorf("the finger scrolled to %v", y)
 	}
+	// A tap first, away from the handles, which take a finger near them.
+	p := textAt(t, tt, first, 0)
+	tt.FingerDown(p)
+	tt.FingerUp(p)
 	hold(tt, textAt(t, tt, second, 8))
 	to = textAt(t, tt, first, 1)
 	tt.FingerMove(to)
@@ -373,5 +377,203 @@ func TestTouchHoldSelectingCanceled(t *testing.T) {
 	}
 	if got := copied(tt); got != "beta\nGamma" {
 		t.Errorf("canceled: copied %q", got)
+	}
+}
+
+// pairTester is a Selectable column of two paragraphs, 300 by 150.
+func pairTester() *Tester {
+	return NewTester(func() {
+		Column().Selectable().Style(style.Padding(12), style.Gap(8)).Children(func() {
+			Text("Alpha beta")
+			Text("Gamma delta")
+		})
+	}, 300, 150)
+}
+
+// holdWord long-presses rune at of text s, and lifts the finger.
+func holdWord(t *testing.T, tt *Tester, s string, at int) {
+	t.Helper()
+	p := textAt(t, tt, s, at)
+	hold(tt, p)
+	tt.FingerUp(p)
+}
+
+// scopeEnds returns the ends of the selection a finger edits.
+func scopeEnds(t *testing.T, tt *Tester) selEnds {
+	t.Helper()
+	s, ok := tt.e.touch.(*fingers).ends()
+	if !ok {
+		t.Fatal("no handles show")
+	}
+	return s
+}
+
+// TestTouchScopeHandles: a Selectable container's selection that a finger
+// chose has handles at its ends, which drag them across its paragraphs;
+// a tap leaves a caret, without them.
+func TestTouchScopeHandles(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	tt := pairTester()
+	tt.Frame()
+	holdWord(t, tt, "Alpha beta", 7)
+	s := scopeEnds(t, tt)
+	if !s.startShows || !s.endShows || s.caret {
+		t.Fatalf("held on beta: %+v", s)
+	}
+	f := tt.e.touch.(*fingers)
+	from := Point{float32(s.end.X), float32(s.end.Y + s.end.H)}
+	tt.FingerDown(from)
+	if f.tx.held != handleEnd {
+		t.Fatalf("on the end's handle, the finger holds %d", f.tx.held)
+	}
+	to := textAt(t, tt, "Gamma delta", 11)
+	to = Point{to.X + 20, to.Y + 12}
+	tt.FingerMove(to)
+	if _, ok := tt.Magnifier(); !ok {
+		t.Error("no magnifier as the handle moves")
+	}
+	tt.FingerUp(to)
+	if menu, _ := tt.EditMenu(); !slices.Contains(menu, "copy") {
+		t.Errorf("the handle let go: the edit menu shows %q", menu)
+	}
+	if got := copied(tt); got != "beta\nGamma delta" {
+		t.Fatalf("the end dragged: copied %q", got)
+	}
+	s = scopeEnds(t, tt)
+	from = Point{float32(s.start.X), float32(s.start.Y)}
+	tt.FingerDown(from)
+	if f.tx.held != handleStart {
+		t.Fatalf("on the start's handle, the finger holds %d", f.tx.held)
+	}
+	to = textAt(t, tt, "Alpha beta", 0)
+	to = Point{to.X - 10, to.Y + 12}
+	tt.FingerMove(to)
+	tt.FingerUp(to)
+	if got := copied(tt); got != "Alpha beta\nGamma delta" {
+		t.Fatalf("the start dragged: copied %q", got)
+	}
+	p := textAt(t, tt, "Gamma delta", 3)
+	tt.FingerDown(p)
+	tt.FingerUp(p)
+	if _, ok := f.ends(); ok {
+		t.Error("handles after a tap")
+	}
+}
+
+// TestTouchScopeHandleStopsShort: a container's handle dragged past the
+// other end stops a grapheme short of it, as an input's does.
+func TestTouchScopeHandleStopsShort(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	tt := pairTester()
+	tt.Frame()
+	holdWord(t, tt, "Gamma delta", 8)
+	f := tt.e.touch.(*fingers)
+	s := scopeEnds(t, tt)
+	tt.FingerDown(Point{float32(s.end.X), float32(s.end.Y + s.end.H)})
+	if f.tx.held != handleEnd {
+		t.Fatalf("on the end's handle, the finger holds %d", f.tx.held)
+	}
+	to := textAt(t, tt, "Alpha beta", 2)
+	to.Y += 12
+	tt.FingerMove(to)
+	tt.FingerUp(to)
+	if got := copied(tt); got != "d" {
+		t.Errorf("the end dragged before the start: copied %q", got)
+	}
+	holdWord(t, tt, "Gamma delta", 1)
+	s = scopeEnds(t, tt)
+	tt.FingerDown(Point{float32(s.start.X), float32(s.start.Y)})
+	if f.tx.held != handleStart {
+		t.Fatalf("on the start's handle, the finger holds %d", f.tx.held)
+	}
+	to = textAt(t, tt, "Gamma delta", 11)
+	to = Point{to.X + 20, to.Y + 12}
+	tt.FingerMove(to)
+	tt.FingerUp(to)
+	if got := copied(tt); got != "a" {
+		t.Errorf("the start dragged past the end: copied %q", got)
+	}
+}
+
+// TestTouchScopeMouseNoHandles: a selection the mouse makes in a
+// Selectable container has no handles, though a finger's had.
+func TestTouchScopeMouseNoHandles(t *testing.T) {
+	tt := pairTester()
+	tt.Frame()
+	holdWord(t, tt, "Alpha beta", 7)
+	scopeEnds(t, tt)
+	selectBetween(t, tt, "Alpha beta", 0, "Gamma delta", 5)
+	if got := copied(tt); got != "Alpha beta\nGamma" {
+		t.Fatalf("the mouse selected %q", got)
+	}
+	if _, ok := tt.e.touch.(*fingers).ends(); ok {
+		t.Error("the mouse's selection has handles")
+	}
+}
+
+// TestTouchScopeShownEnd: an end of a container's selection scrolled or
+// clipped out of what holds it has no handle, and the edit menu shows
+// over the end that does, in the window.
+func TestTouchScopeShownEnd(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	var sv Element
+	tt := NewTester(func() {
+		sv = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Start)).Children(func() {
+			Column().Selectable().Style(style.Padding(12), style.Gap(8)).Children(func() {
+				for i := range 30 {
+					Text(fmt.Sprintf("Line %02d here", i))
+				}
+			})
+		})
+	}, 300, 200)
+	tt.Frame()
+	hold(tt, textAt(t, tt, "Line 01 here", 1))
+	to := textAt(t, tt, "Line 05 here", 4)
+	tt.FingerMove(to)
+	tt.FingerUp(to)
+	sv.ScrollTo(0, 80)
+	tt.Frame()
+	s := scopeEnds(t, tt)
+	if s.startShows || !s.endShows || s.start.Y >= 0 {
+		t.Fatalf("scrolled: %+v", s)
+	}
+	tt.e.touch.(*fingers).showEditMenu()
+	if menu, at := tt.EditMenu(); menu == nil || at != (Point{float32(s.end.X), float32(s.end.Y)}) {
+		t.Errorf("the menu shows %q at %v, not over the end at %v,%v", menu, at, s.end.X, s.end.Y)
+	}
+	// A text area's selection from above the window shows the menu at its
+	// top.
+	v := NewSignal(strings.Repeat("A line of a text area\n", 40))
+	tt = NewTester(func() {
+		sv = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Start)).Children(func() {
+			TextArea(v).Label("Area").Style(style.Width(style.Fill), style.Height(1200), style.NoShrink(true))
+		})
+	}, 300, 200)
+	tt.Frame()
+	at := Point{40, 60}
+	hold(tt, at)
+	tt.FingerUp(at)
+	tt.Command("selectAll")
+	sv.ScrollTo(0, 100)
+	tt.Frame()
+	tt.e.touch.(*fingers).showEditMenu()
+	if menu, at := tt.EditMenu(); menu == nil || at.Y != 0 {
+		t.Errorf("the menu over a selection from above shows %q at %v", menu, at)
+	}
+	// Sideways, in a box narrower than its line.
+	const long = "Alpha beta gamma delta epsilon zeta"
+	tt = NewTester(func() {
+		Box().Style(style.Width(120), style.Overflow(style.Clip)).Children(func() {
+			Column().Selectable().Style(style.Padding(12)).Children(func() {
+				Text(long).Style(style.NoWrap(true))
+			})
+		})
+	}, 300, 150)
+	tt.Frame()
+	holdWord(t, tt, long, 1)
+	tt.Key(Cmd, KeyA)
+	s = scopeEnds(t, tt)
+	if !s.startShows || s.endShows || s.end.X <= 120 {
+		t.Errorf("clipped at its end: %+v", s)
 	}
 }
