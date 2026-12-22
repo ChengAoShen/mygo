@@ -122,6 +122,58 @@ func (f *fingers) handles() (c platform.TextInputClient, start, end platform.Rec
 	return c, start, end, sel, true
 }
 
+// selEnds is where the ends of the selection a finger edits are, in the
+// content: whether it is a caret, and whether each end shows, as what
+// holds a Selectable container's text may scroll or clip one away.
+type selEnds struct {
+	start, end           platform.RectF
+	caret                bool
+	startShows, endShows bool
+}
+
+// ends returns the ends of the selection whose handles show: the focused
+// input's (handles), or the selection of the Selectable container whose
+// text has the focus, where a finger made it (scope).
+func (f *fingers) ends() (selEnds, bool) {
+	if _, a, b, sel, ok := f.handles(); ok {
+		return selEnds{a, b, sel.Start == sel.End, true, true}, true
+	}
+	sc := f.scope()
+	if sc == nil {
+		return selEnds{}, false
+	}
+	a, b, ok := sc.bounds()
+	if !ok {
+		return selEnds{}, false
+	}
+	var s selEnds
+	s.start, s.startShows = f.textEnd(sc, a)
+	s.end, s.endShows = f.textEnd(sc, b)
+	return s, s.startShows || s.endShows
+}
+
+// scope returns the Selectable container whose text has the focus,
+// while a finger made its selection, nil for none.
+func (f *fingers) scope() *selScope {
+	if sc := f.e.scopeOfText(f.e.focused); sc != nil && sc.finger {
+		return sc
+	}
+	return nil
+}
+
+// textEnd returns the line of a container's selection's end p, in the
+// content, and whether it shows: not scrolled or clipped out of what
+// holds its text.
+func (f *fingers) textEnd(sc *selScope, p textPoint) (platform.RectF, bool) {
+	e := f.e
+	lay, ox, oy := sc.layout(p.id)
+	x, y, h := lay.Caret(p.at)
+	r := Rect{ox + x, oy + y, 0, h}
+	clip := e.clipOf(p.id)
+	shows := r.X >= clip.X-1 && r.X <= clip.X+clip.W+1 && r.Y+h/2 >= clip.Y-1 && r.Y+h/2 <= clip.Y+clip.H+1
+	return rectF(e.posedRect(p.id, r)), shows
+}
+
 // caretHandle reports whether a caret, with nothing selected, has a
 // handle: Android's do, for a while after it moved; iOS has none.
 func (f *fingers) caretHandle() bool {
@@ -137,12 +189,13 @@ func (f *fingers) paintTop(p *Painter) {
 	if t.menu && (f.e.focused != t.menuFocus || t.id == 0 || f.e.n(t.id).flags&flagRemoved != 0) {
 		f.hideEditMenu()
 	}
-	_, a, b, sel, ok := f.handles()
+	s, ok := f.ends()
 	if !ok {
 		return
 	}
+	a, b := s.start, s.end
 	color := f.e.theme.Accent
-	if sel.Start == sel.End {
+	if s.caret {
 		if f.caretHandle() || t.held == handleCaret {
 			drawTeardrop(p, float32(b.X), float32(b.Y+b.H), color, 0)
 		}
@@ -159,13 +212,21 @@ func (f *fingers) paintTop(p *Painter) {
 			}
 			p.Fill(Rect{x - 5, cy - 5, 10, 10}, color, 5)
 		}
-		bar(a, true)
-		bar(b, false)
+		if s.startShows {
+			bar(a, true)
+		}
+		if s.endShows {
+			bar(b, false)
+		}
 		return
 	}
 	// Android's teardrops under the line, leaning out of the selection.
-	drawTeardrop(p, float32(a.X), float32(a.Y+a.H), color, -1)
-	drawTeardrop(p, float32(b.X), float32(b.Y+b.H), color, 1)
+	if s.startShows {
+		drawTeardrop(p, float32(a.X), float32(a.Y+a.H), color, -1)
+	}
+	if s.endShows {
+		drawTeardrop(p, float32(b.X), float32(b.Y+b.H), color, 1)
+	}
 }
 
 // drawTeardrop draws Android's text handle with its point at x, y:
@@ -185,25 +246,26 @@ func drawTeardrop(p *Painter, x, y float32, c style.Color, lean float32) {
 
 // handleAt returns the handle a finger going down at x, y takes.
 func (f *fingers) handleAt(x, y float32) int {
-	_, a, b, sel, ok := f.handles()
+	s, ok := f.ends()
 	if !ok {
 		return handleNone
 	}
+	a, b := s.start, s.end
 	near := func(px, py float64) bool {
 		dx, dy := float64(x)-px, float64(y)-py
 		return dx*dx+dy*dy < handleReach*handleReach
 	}
-	if sel.Start == sel.End {
+	if s.caret {
 		if f.caretHandle() && near(b.X, b.Y+b.H+9) {
 			return handleCaret
 		}
 		return handleNone
 	}
 	// The nearer one, as they may touch.
-	if near(b.X, b.Y+b.H) || near(b.X, b.Y+b.H+9) {
+	if s.endShows && (near(b.X, b.Y+b.H) || near(b.X, b.Y+b.H+9)) {
 		return handleEnd
 	}
-	if near(a.X, a.Y) || near(a.X, a.Y+a.H) || near(a.X, a.Y+a.H+9) {
+	if s.startShows && (near(a.X, a.Y) || near(a.X, a.Y+a.H) || near(a.X, a.Y+a.H+9)) {
 		return handleStart
 	}
 	return handleNone
@@ -214,6 +276,9 @@ func (f *fingers) handleAt(x, y float32) int {
 func (f *fingers) dragHandle(x, y float32) {
 	c, _, _, sel, ok := f.handles()
 	if !ok {
+		if f.dragScopeEnd(x, y) {
+			f.magnify(x, y)
+		}
 		return
 	}
 	t := &f.tx
@@ -235,12 +300,53 @@ func (f *fingers) dragHandle(x, y float32) {
 		f.e.handle(func() { s.SetTextSelection(to) })
 		f.haptic("selection")
 	}
+	f.magnify(x, y)
+}
+
+// magnify shows the system's magnifier over a finger at x, y, which moves
+// what is selected.
+func (f *fingers) magnify(x, y float32) {
 	// The system's magnifier is in the window's DIPs, which a zoom scales.
 	at := f.e.windowPoint(Point{x, y})
 	f.touchSurface(func(s platform.TouchSurface) { s.ShowMagnifier(float64(at.X), float64(at.Y)) })
-	t.caretAt = f.now()
+	f.tx.caretAt = f.now()
 	f.e.mark(f.e.root, dirtyPaint)
 	f.e.wake()
+}
+
+// dragScopeEnd moves the end of a Selectable container's selection a
+// finger holds to the text above it, short of the other end by a
+// grapheme, as an input's, and reports whether it holds one.
+func (f *fingers) dragScopeEnd(x, y float32) bool {
+	sc := f.scope()
+	if sc == nil {
+		return false
+	}
+	a, b, ok := sc.bounds()
+	p := sc.textAt(Point{x, y - 12})
+	if !ok || p.id == 0 {
+		return false
+	}
+	fixed := a
+	switch f.tx.held {
+	case handleStart:
+		fixed = b
+		if sc.compare(p, b) >= 0 {
+			p = sc.step(b, false)
+		}
+	case handleEnd:
+		if sc.compare(p, a) <= 0 {
+			p = sc.step(a, true)
+		}
+	default:
+		return false
+	}
+	if sc.anchor != fixed || sc.caret != p {
+		sc.anchor, sc.caret, sc.unit, sc.goal = fixed, p, 1, false
+		sc.sync()
+		f.haptic("selection")
+	}
+	return true
 }
 
 // releaseHandle lets go of the handle a finger held: the magnifier goes,
@@ -267,12 +373,21 @@ func (f *fingers) showEditMenu() {
 		return
 	}
 	var x, y float64
-	if _, a, b, _, ok := f.handles(); ok {
+	s, ok := f.ends()
+	switch a, b := s.start, s.end; {
+	case ok && s.startShows && s.endShows:
 		x, y = (a.X+b.X)/2, a.Y
-	} else {
+	case ok && s.startShows:
+		x, y = a.X, a.Y
+	case ok:
+		// Over the end's line, the start scrolled away.
+		x, y = b.X, b.Y
+	default:
 		r := e.absRect(e.focused)
 		x, y = float64(r.X+r.W/2), float64(r.Y)
 	}
+	// In the window, where the system points it.
+	x, y = min(max(x, 0), float64(e.width)), min(max(y, 0), float64(e.height))
 	// The system's menu is in the window's DIPs, which a zoom scales.
 	at := f.e.windowPoint(Point{float32(x), float32(y)})
 	f.touchSurface(func(s platform.TouchSurface) {

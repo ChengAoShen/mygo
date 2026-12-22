@@ -508,8 +508,7 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 			t.lx, t.ly = x, y
 			f.hideEditMenu()
 			e.pointerMoved(Point{x, y}, e.mods)
-			at := e.windowPoint(Point{x, y})
-			f.touchSurface(func(s platform.TouchSurface) { s.ShowMagnifier(float64(at.X), float64(at.Y)) })
+			f.magnify(x, y)
 			return true
 		}
 		if t.swallow {
