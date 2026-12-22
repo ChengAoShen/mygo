@@ -577,3 +577,63 @@ func TestTouchScopeShownEnd(t *testing.T) {
 		t.Errorf("clipped at its end: %+v", s)
 	}
 }
+
+// TestTouchReadOnlyHandles: a word held in a read-only text area has
+// handles, as in an editable one, which drag its ends; the text does not
+// change, and input methods still see none of it.
+func TestTouchReadOnlyHandles(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	const text = "hello big world\nsecond line here"
+	v := NewSignal(text)
+	tt := NewTester(func() {
+		TextArea(v).ReadOnly(true).Label("Area").Style(style.Width(style.Fill), style.Height(style.Fill))
+	}, 300, 120)
+	tt.Frame()
+	r := box(t, tt, "Area")
+	at := Point{r.X + 20, r.Y + 14}
+	hold(tt, at)
+	tt.FingerUp(at)
+	f := tt.e.touch.(*fingers)
+	_, _, end, sel, ok := f.handles()
+	if !ok || sel.Start != 0 || sel.End != 5 {
+		t.Fatalf("held on hello: handles %v, selected %v", ok, sel)
+	}
+	from := Point{float32(end.X), float32(end.Y + end.H)}
+	tt.FingerDown(from)
+	if f.tx.held != handleEnd {
+		t.Fatalf("on the end's handle, the finger holds %d", f.tx.held)
+	}
+	to := Point{from.X + 250, from.Y + 40}
+	tt.FingerMove(to)
+	tt.FingerUp(to)
+	if got := copied(tt); got != text {
+		t.Errorf("the end dragged to the end: copied %q", got)
+	}
+	if v.Peek() != text {
+		t.Errorf("the read-only text changed to %q", v.Peek())
+	}
+	if active, _ := tt.TextInputActive(); active {
+		t.Error("a read-only text area is open to input methods")
+	}
+}
+
+// TestTouchReadOnlyCaretNoHandle: a tap on a read-only text area leaves
+// a caret without the handle an editable one's has on Android.
+func TestTouchReadOnlyCaretNoHandle(t *testing.T) {
+	withOverscroll(t, overscrollStretch)
+	for _, readOnly := range []bool{false, true} {
+		v := NewSignal("hello big world")
+		tt := NewTester(func() {
+			TextArea(v).ReadOnly(readOnly).Label("Area").Style(style.Width(style.Fill), style.Height(style.Fill))
+		}, 300, 120)
+		tt.Frame()
+		r := box(t, tt, "Area")
+		at := Point{r.X + 30, r.Y + 14}
+		tt.FingerDown(at)
+		tt.FingerUp(at)
+		if s, ok := tt.e.touch.(*fingers).ends(); ok == readOnly || ok && !s.caret {
+			t.Errorf("read-only %v: a tap leaves %+v, handles %v", readOnly, s, ok)
+		}
+		tt.Close()
+	}
+}
