@@ -314,6 +314,9 @@ type touchPan struct {
 	// lifted says it long-pressed what drags a value (Element.Drag): its
 	// moves drag it as the pointer's do.
 	lifted bool
+	// selecting says it long-pressed a word of a Selectable container,
+	// whose press it holds: its moves extend the selection, as iOS's do.
+	selecting bool
 	// aimX and aimY are how far from the finger what it took is.
 	aimX, aimY float32
 	samples    [touchHistory]touchSample
@@ -499,6 +502,16 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 		if t.lifted {
 			return false
 		}
+		if t.selecting {
+			// The press it holds follows, the magnifier over it; the menu
+			// comes back as it lifts.
+			t.lx, t.ly = x, y
+			f.hideEditMenu()
+			e.pointerMoved(Point{x, y}, e.mods)
+			at := e.windowPoint(Point{x, y})
+			f.touchSurface(func(s platform.TouchSurface) { s.ShowMagnifier(float64(at.X), float64(at.Y)) })
+			return true
+		}
 		if t.swallow {
 			if !t.caught || math.Hypot(float64(x-t.x0), float64(y-t.y0)) < float64(f.slop()) {
 				return true
@@ -599,9 +612,18 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 			return true
 		}
 		was := *t
-		t.down, t.waiting, t.holds, t.lifted = false, false, 0, false
+		t.down, t.waiting, t.holds, t.lifted, t.selecting = false, false, 0, false, false
 		f.stopTimers()
 		f.releaseCaught(&was)
+		if was.selecting {
+			// It ends the press without a click, and the menu shows over
+			// what it chose.
+			t.lx, t.ly = x, y
+			f.cancelPress()
+			f.touchSurface(func(s platform.TouchSurface) { s.HideMagnifier() })
+			f.showEditMenu()
+			return true
+		}
 		if was.lifted {
 			if g := e.gesture; g != nil && g.dragging() {
 				// It drops what it drags, as the pointer's release does.
@@ -756,6 +778,11 @@ func (f *fingers) cancel() {
 	f.releaseCaught(&was)
 	if was.panning && f.overOf(was.target) != nil {
 		f.startBounce(was.target, 0, 0)
+	}
+	if was.selecting {
+		// The selection stays as the finger left it.
+		f.t.lx, f.t.ly = was.lx, was.ly
+		f.touchSurface(func(s platform.TouchSurface) { s.HideMagnifier() })
 	}
 	if !was.waiting {
 		f.cancelPress()
@@ -1718,9 +1745,15 @@ func (f *fingers) longPress() {
 		f.wordChosen(id)
 	case e.selectsWord(id):
 		// The same in a text that can be selected, which takes the
-		// focus, with the system's edit menu over it.
+		// focus, with the system's edit menu over it. In a Selectable
+		// container the press goes on while the finger stays down: the
+		// container drags the selection as it moves, as the mouse's.
 		e.pointerDown(p, 0, 2, e.mods)
-		e.pointerUp(p, 0, false, e.mods)
+		if sc := e.scopeOfText(e.focused); sc != nil && sc.dragging {
+			t.selecting = true
+		} else {
+			e.pointerUp(p, 0, false, e.mods)
+		}
 		if e.focused != 0 {
 			f.wordChosen(e.focused)
 		}
