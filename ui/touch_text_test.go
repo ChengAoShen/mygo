@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -262,5 +263,115 @@ func TestTouchHoldSelectsWord(t *testing.T) {
 			t.Errorf("%s: held on beta, copied %q", name, tt.Clipboard())
 		}
 		tt.Close()
+	}
+}
+
+// hold holds a finger still at p, long enough to long-press.
+func hold(tt *Tester, p Point) {
+	tt.FingerDown(p)
+	tt.Advance(600 * time.Millisecond)
+}
+
+// TestTouchHoldExtendsSelection: a finger held on a word of a Selectable
+// container, moved on without lifting, extends the selection from that
+// word, as iOS's text does, rather than panning what holds it; moved back
+// before the word, it keeps the word. It lifts with the edit menu.
+func TestTouchHoldExtendsSelection(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	const first, second = "Alpha beta", "Gamma delta"
+	var sv Element
+	tt := NewTester(func() {
+		sv = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Start)).Children(func() {
+			Column().Selectable().Style(style.Padding(12), style.Gap(8)).Children(func() {
+				Text(first)
+				Text(second)
+				Box().Style(style.Height(600), style.NoShrink(true))
+			})
+		})
+	}, 300, 200)
+	tt.Frame()
+	hold(tt, textAt(t, tt, first, 7))
+	to := textAt(t, tt, second, 2)
+	tt.FingerMove(to)
+	tt.Frame()
+	if _, ok := tt.Magnifier(); !ok {
+		t.Error("no magnifier as the finger selects")
+	}
+	tt.FingerUp(to)
+	if menu, _ := tt.EditMenu(); !slices.Contains(menu, "copy") {
+		t.Errorf("lifted: the edit menu shows %q", menu)
+	}
+	if _, ok := tt.Magnifier(); ok {
+		t.Error("the magnifier stays as the finger lifts")
+	}
+	// By words, as from a double click.
+	if got := copied(tt); got != "beta\nGamma" {
+		t.Errorf("held on beta and moved: copied %q", got)
+	}
+	if y, _ := scrollOf(tt, sv); y != 0 {
+		t.Errorf("the finger scrolled to %v", y)
+	}
+	hold(tt, textAt(t, tt, second, 8))
+	to = textAt(t, tt, first, 1)
+	tt.FingerMove(to)
+	tt.FingerUp(to)
+	if got := copied(tt); got != "Alpha beta\nGamma delta" {
+		t.Errorf("held on delta and moved back: copied %q", got)
+	}
+}
+
+// TestTouchHoldSelectsNearEdge: a finger extending a Selectable
+// container's selection near the bottom of its ScrollView scrolls it, as
+// the mouse does, the selection following the lines coming in.
+func TestTouchHoldSelectsNearEdge(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	var sv Element
+	tt := NewTester(func() {
+		sv = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Start)).Children(func() {
+			Column().Selectable().Style(style.Padding(12), style.Gap(8)).Children(func() {
+				for i := range 30 {
+					Text(fmt.Sprintf("Line %02d here", i))
+				}
+			})
+		})
+	}, 300, 200)
+	tt.Frame()
+	hold(tt, textAt(t, tt, "Line 01 here", 1))
+	tt.FingerMove(Point{60, 195})
+	for range 40 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	if y, _ := scrollOf(tt, sv); y <= 0 {
+		t.Fatalf("held near the bottom edge: scrolled to %v", y)
+	}
+	tt.FingerUp(Point{60, 195})
+	if got := copied(tt); !strings.HasPrefix(got, "Line 01 here\nLine 02") || strings.Count(got, "\n") < 8 {
+		t.Errorf("selected while scrolling: %q", got)
+	}
+}
+
+// TestTouchHoldSelectingCanceled: the system taking the finger away
+// leaves the selection as it was, and the finger's moves select no more.
+func TestTouchHoldSelectingCanceled(t *testing.T) {
+	const first, second = "Alpha beta", "Gamma delta"
+	var col Element
+	tt := NewTester(func() {
+		col = Column().Selectable().Style(style.Padding(12), style.Gap(8)).Children(func() {
+			Text(first)
+			Text(second)
+		})
+	}, 300, 150)
+	tt.Frame()
+	hold(tt, textAt(t, tt, first, 7))
+	tt.FingerMove(textAt(t, tt, second, 2))
+	tt.FingerCancel()
+	if col.Selecting() {
+		t.Error("still selecting after the cancel")
+	}
+	if _, ok := tt.Magnifier(); ok {
+		t.Error("the magnifier stays after the cancel")
+	}
+	if got := copied(tt); got != "beta\nGamma" {
+		t.Errorf("canceled: copied %q", got)
 	}
 }
