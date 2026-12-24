@@ -65,6 +65,9 @@ A `*ui.Async[T]` is read like a memo:
   a first value.
 - `Peek() T` reads the value as it stands without subscribing: the zero
   value before the first, the last one while a fetch failed.
+- `Err() error` reads, tracked, the error the last fetch failed with, nil
+  when none. It never fails what reads it, so a banner outside the
+  `Errored` can show it.
 
 Read outside any binding, as in an event handler, `Get` gives what `Peek`
 does.
@@ -97,6 +100,13 @@ as a Reload button's:
 ```go
 ui.Button("Reload").OnClick(func() { ui.Refresh(user) })
 ```
+
+`Refresh` cancels the fetch in flight. For requests that come in bursts,
+as a file watcher's, `ui.RefreshCoalesced(a)` lets the fetch in flight land
+and then fetches once more, however many requests came meanwhile: with
+`Refresh`, requests coming faster than a slow fetch would never let one
+land. A watcher's goroutine posts it, as any change of the state, with
+`c.Post(func() { ui.RefreshCoalesced(listing) })`.
 
 ### Non-comparable keys and one-shot fetches
 
@@ -144,6 +154,21 @@ responsible for discarding superseded results.
 true until `Resolve` or `Reject`. Before the first value or after an error,
 readers wait instead. `ui.Refresh(name)` and `Errored`'s reset both call
 the function set with `OnRetry`.
+
+`source.Stale(err)` reports a failure while readers keep the value they
+have, as a list that stays on screen while a refresh fails: no `Errored`
+shows, and `Err` returns `err` until a value lands. Before a first value
+there is nothing to keep, and `Stale` is `Reject`.
+
+```go
+ui.OnCleanup(cache.Subscribe(id, source.Resolve, source.Stale))
+ui.Text(func() string {
+	if err := name.Err(); err != nil {
+		return "Couldn't refresh: " + err.Error()
+	}
+	return ""
+})
+```
 
 ## Loading
 
@@ -299,6 +324,42 @@ parts link to the address of a store or signal, so neither must be
 copied once used (`go vet` reports a copy of a store, as of a mutex).
 Keep the struct holding them by pointer.
 
+### Filtered, limited and sorted rows
+
+`ui.ForStore` over a function of a store's slice (`func() []Todo` that
+filters it) gives each row a read-only copy of its item, which the list
+changes, so a handler has to find the item by key and write it through
+the store. `ui.Pick` keeps the rows writable: it takes the store of a
+slice and a function returning the indices of the items to show, in the
+order to show them, and each row's store is the item's own in the store:
+
+```go
+open := ui.Pick(todos, func(l []Todo) []int {
+	var ix []int
+	for i, t := range l {
+		if !t.Done && (filter.Get() == "" || strings.Contains(t.Title, filter.Get())) {
+			ix = append(ix, i)
+		}
+	}
+	return ix[max(0, len(ix)-50):] // the newest 50
+})
+ui.ForStore(open, todoID, func(t *ui.Store[Todo]) {
+	ui.Text(t.Select(func(t *Todo) string { return t.Title }))
+	ui.Button("Done").OnClick(func() { t.Update(func(t *Todo) { t.Done = true }) })
+})
+```
+
+The function runs again as the store changes and as the signals and
+memos it reads do (`filter` above), as a `Watch`'s compute follows them,
+and only reads. When the keys it picks stay in their order, each row's
+store diffs its item, waking only what changed; otherwise the rows are
+placed again, as a `ForStore`'s, keeping those whose keys stay. A row's
+own `Update` that takes its item out of the picked ones (`Done` above)
+removes its row. An `Update` that changes an item runs the function
+over the whole slice, so a row's `Update` costs O(items) here rather
+than O(1) as over the store itself. Indices out of range are left out,
+and of items of the same key the first picked wins.
+
 How a part tells that it changed depends on its type. A type holding no
 pointer, slice, map, interface, channel or func, as `Todo` above, is
 compared with `==` (a pointer to one, by what it points to), so that
@@ -307,6 +368,38 @@ itself, may have changed on every `Update` that reaches them: their
 readers run, and their `Select`s wake only if their values changed. Read
 rows through `Select`s of the row's store, not of the whole model, so
 that a change to one row runs only that row's bindings.
+
+A type that holds a func, a slice or a map (a toast whose buttons run
+funcs) can say itself when it changed with an `Equal` method, as
+`time.Time` does. A store's part of that type, and each row of a
+`ForStore` over a list of it, is then compared with `Equal` instead of
+counting as changed on every `Update`, so an `Update` that changes one
+item runs that row's bindings alone:
+
+```go
+type Toast struct {
+	ID      int
+	Text    string
+	Buttons []Button // each with a Title and a Run func
+}
+
+// Equal compares what a toast shows, not the funcs its buttons run.
+func (t Toast) Equal(o Toast) bool {
+	return t.ID == o.ID && t.Text == o.Text &&
+		slices.EqualFunc(t.Buttons, o.Buttons, func(a, b Button) bool { return a.Title == b.Title })
+}
+```
+
+The method is `func (T) Equal(T) bool` (or on `*T`), for a `T` that is not
+a pointer: a store of a pointer compares as before. `For`, `List`,
+`Table`, `Tree` and `GridView` use the same method to tell whether an
+item changed under its key. What `Equal` ignores
+still reaches the store: a row's store gives the item as it is now, its
+new funcs included, but wakes nothing for them. `Equal` compares the value
+with a shallow copy of the value last told, which shares its slices and
+maps, so an `Update` changes a slice that `Equal` reads by replacing it
+(`t.Buttons = append(t.Buttons[:len(t.Buttons):len(t.Buttons)], b)`),
+not by writing its elements in place, which `Equal` would see in both.
 
 ### Reconciling fresh data
 

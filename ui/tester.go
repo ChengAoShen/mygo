@@ -260,6 +260,10 @@ func newTester(setup func(h *testHost), view func(), width, height float32, o Te
 		// tests before drew (testerTexts).
 		useTesterText(e)
 	}
+	if o.FontRendering != (FontRendering{}) {
+		r := o.FontRendering
+		e.text.SetFontRendering(r.Antialias, r.Hinting, r.Subpixels, r.HintMetrics)
+	}
 	if h.fingers {
 		e.enableTouch()
 	}
@@ -526,7 +530,8 @@ func (t *Tester) walkLabeled(s string, fn func(nodeID) bool) {
 		if n.flags&(flagHidden|flagExiting) != 0 && !e.runShown(id) {
 			return false
 		}
-		if x := e.ext[id]; x != nil && x.label == s || (n.kind == kindText || n.kind == kindRun) && e.texts[id] == s {
+		if x := e.ext[id]; x != nil && x.label == s || (n.kind == kindText || n.kind == kindRun) && e.texts[id] == s ||
+			n.kind == kindRun && x != nil && x.run != nil && x.run.spans && runSpansMatch(x.run.list, s) {
 			if fn(id) {
 				return true
 			}
@@ -545,6 +550,19 @@ func (t *Tester) walkLabeled(s string, fn func(nodeID) bool) {
 		}
 	}
 	walk(e.root)
+}
+
+func runSpansMatch(spans []Span, want string) bool {
+	if len(spans) == 0 {
+		return want == ""
+	}
+	for _, sp := range spans {
+		if !strings.HasPrefix(want, sp.Text) {
+			return false
+		}
+		want = want[len(sp.Text):]
+	}
+	return want == ""
 }
 
 // Find returns the box of the element labeled or showing s, in the
@@ -755,10 +773,11 @@ func (t *Tester) HoldModifiers(mods Modifiers) {
 
 // Drag presses at from, moves to to and releases there.
 func (t *Tester) Drag(from, to Point) {
-	t.pev(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(from.X), Y: float64(from.Y)})
-	t.pev(platform.SurfaceEvent{Kind: platform.PointerDown, X: float64(from.X), Y: float64(from.Y), Clicks: 1})
-	t.pev(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(to.X), Y: float64(to.Y)})
-	t.pev(platform.SurfaceEvent{Kind: platform.PointerUp, X: float64(to.X), Y: float64(to.Y)})
+	m := platform.Modifiers(t.held)
+	t.pev(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(from.X), Y: float64(from.Y), Mods: m})
+	t.pev(platform.SurfaceEvent{Kind: platform.PointerDown, X: float64(from.X), Y: float64(from.Y), Clicks: 1, Mods: m})
+	t.pev(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(to.X), Y: float64(to.Y), Mods: m})
+	t.pev(platform.SurfaceEvent{Kind: platform.PointerUp, X: float64(to.X), Y: float64(to.Y), Mods: m})
 	t.Frame()
 }
 
@@ -855,9 +874,10 @@ func (t *Tester) RightClick(s string) error {
 
 // RightClickAt presses and releases the secondary button at p.
 func (t *Tester) RightClickAt(p Point) {
-	t.pev(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(p.X), Y: float64(p.Y)})
-	t.pev(platform.SurfaceEvent{Kind: platform.PointerDown, X: float64(p.X), Y: float64(p.Y), Button: 1, Clicks: 1})
-	t.pev(platform.SurfaceEvent{Kind: platform.PointerUp, X: float64(p.X), Y: float64(p.Y), Button: 1})
+	m := platform.Modifiers(t.held)
+	t.pev(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(p.X), Y: float64(p.Y), Mods: m})
+	t.pev(platform.SurfaceEvent{Kind: platform.PointerDown, X: float64(p.X), Y: float64(p.Y), Button: 1, Clicks: 1, Mods: m})
+	t.pev(platform.SurfaceEvent{Kind: platform.PointerUp, X: float64(p.X), Y: float64(p.Y), Button: 1, Mods: m})
 	t.Frame()
 }
 
